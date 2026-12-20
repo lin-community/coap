@@ -18,10 +18,6 @@ pub struct CoapClient {
 }
 
 def CoapClient {
-	/// Default UDP datagram receive buffer size for CoAP packets.
-
-	/// UDP CoAP client backed by `std.net.UdpSocket`.
-
 	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port`.
 	pub fun Dial(host: String, port: I64) -> CoapClient ! String {
 		if port <= 0 || port > 65535 {

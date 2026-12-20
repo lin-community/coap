@@ -1,0 +1,122 @@
+//! RFC 7252 §4.2 / §4.8 transmission parameters and CON exponential-backoff retransmission state machine.
+
+import std.rand
+
+/// RFC 7252 §4.8 transmission parameters.
+pub struct TransmissionConfig {
+	/// Initial ACK timeout in milliseconds (RFC default: `2000`).
+	pub ackTimeoutMs: I64
+	/// Numerator of `ACK_RANDOM_FACTOR` (RFC default: `3` for `1.5`).
+	pub ackRandomFactorNum: I64
+	/// Denominator of `ACK_RANDOM_FACTOR` (RFC default: `2` for `1.5`).
+	pub ackRandomFactorDen: I64
+	/// Maximum number of retransmissions for a CON message (RFC default: `4`).
+	pub maxRetransmit: I64
+}
+
+def TransmissionConfig {
+	/// Returns the RFC 7252 §4.8 default transmission parameters
+	/// (`ACK_TIMEOUT = 2000ms`, `ACK_RANDOM_FACTOR = 1.5`, `MAX_RETRANSMIT = 4`).
+	pub fun Default() -> TransmissionConfig {
+		TransmissionConfig{
+			ackTimeoutMs: 2000
+			ackRandomFactorNum: 3
+			ackRandomFactorDen: 2
+			maxRetransmit: 4
+		}
+	}
+
+	/// Computes the minimum initial timeout (`ACK_TIMEOUT`).
+
+	pub fun MinInitialTimeoutMs(self) -> I64 {
+		if self.ackTimeoutMs > 0 {
+			self.ackTimeoutMs
+		} else {
+			1
+		}
+	}
+
+	/// Computes the maximum initial timeout (`ACK_TIMEOUT * ACK_RANDOM_FACTOR`).
+
+	pub fun MaxInitialTimeoutMs(self) -> I64 {
+		let base = self.MinInitialTimeoutMs()
+		let den = if self.ackRandomFactorDen > 0 { self.ackRandomFactorDen } else { 1 }
+		let num = if self.ackRandomFactorNum >= den { self.ackRandomFactorNum } else { den }
+		base * num / den
+	}
+}
+
+/// Exponential-backoff retransmission state machine for a single CON message (RFC 7252 §4.2).
+pub struct RetransmitTracker {
+	config: TransmissionConfig
+	currentTimeoutMs: I64
+	retransmits: I64
+	transmissions: I64
+	totalWaitedMs: I64
+}
+
+def RetransmitTracker {
+	/// Creates a deterministic tracker with an explicit initial timeout in milliseconds.
+	pub fun WithInitialTimeout(config: TransmissionConfig, initialTimeoutMs: I64) -> RetransmitTracker {
+		let initMs = if initialTimeoutMs > 0 { initialTimeoutMs } else { config.MinInitialTimeoutMs() }
+		RetransmitTracker{
+			config: config
+			currentTimeoutMs: initMs
+			retransmits: 0
+			transmissions: 0
+			totalWaitedMs: 0
+		}
+	}
+
+	/// Creates a tracker whose initial timeout is uniformly sampled from
+	/// `[ACK_TIMEOUT, ACK_TIMEOUT * ACK_RANDOM_FACTOR]` using `rng`.
+
+	pub fun NewRandom(config: TransmissionConfig, var rng: rand.Rng) -> RetransmitTracker {
+		let lo = config.MinInitialTimeoutMs()
+		let hi = config.MaxInitialTimeoutMs()
+		let initMs = if hi > lo { rng.Range(lo, hi + 1) } else { lo }
+		RetransmitTracker.WithInitialTimeout(config, initMs)
+	}
+
+	/// Returns the timeout in milliseconds to wait for the current transmission attempt.
+
+	pub fun CurrentTimeoutMs(self) -> I64 {
+		self.currentTimeoutMs
+	}
+
+	/// Returns total number of transmissions performed so far (initial + retransmissions).
+
+	pub fun Transmissions(self) -> I64 {
+		self.transmissions
+	}
+
+	/// Returns the number of retransmissions performed so far (`0..=maxRetransmit`).
+
+	pub fun RetransmitCount(self) -> I64 {
+		self.retransmits
+	}
+
+	/// Returns cumulative timeout milliseconds elapsed across failed attempts.
+
+	pub fun TotalWaitedMs(self) -> I64 {
+		self.totalWaitedMs
+	}
+
+	/// Records a transmission attempt (initial or retransmission).
+
+	pub fun RecordSend(var self) {
+		self.transmissions += 1
+	}
+
+	/// Advances state after a receive timeout: doubles the timeout (`timeout *= 2`) and
+	/// increments the retransmission counter. Returns `true` if another retransmission is
+	/// permitted (`retransmits <= maxRetransmit`), or `false` if retries are exhausted.
+
+	pub fun OnTimeout(var self) -> Bool {
+		self.totalWaitedMs += self.currentTimeoutMs
+		self.retransmits += 1
+		if self.retransmits > self.config.maxRetransmit { return false }
+		self.currentTimeoutMs = self.currentTimeoutMs * 2
+		true
+	}
+}
