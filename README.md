@@ -1,0 +1,82 @@
+# coap
+
+Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959 Block1/Block2 option support, and `std.net` UDP client/server for the [Lin](https://github.com/linlang-dev/lin) programming language.
+
+## Features
+
+- **Zero dependencies & 100% `[pure]`**: Core binary codec (`src/coap.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
+- **Full RFC 7252 Message Codec**:
+  - Message Types (`CON`, `NON`, `ACK`, `RST`) and Message Codes (`Empty`, `GET`, `POST`, `PUT`, `DELETE`, `2.01`..`2.05`, `4.00`..`4.15`, `5.00`..`5.05`) with `CodeClass()`, `CodeDetail()`, `CodeString()`, `Name()`, and `ToString()`.
+  - RFC 7252 §3.1 4-bit, 8-bit (`+13`), and 16-bit (`+269`) extended option delta and length encoding/decoding with stable canonical sorting of options and RFC 7252 §3.2 variable-length unsigned integer helpers.
+  - Strict RFC 7252 §3 & §4.1 packet validation (version, token length `0..8`, empty message invariants, reserved option nibble `15`, and `0xFF` payload marker with non-empty payload).
+- **RFC 7959 Block-Wise Transfer (`BlockOption`)**: Full `Block1` and `Block2` encoding/decoding (`16..1024` byte block sizes, 20-bit block numbers, `M` bit, and reserved `SZX=7` rejection).
+- **Ergonomic Builders**: `SetUriPath`, `GetUriPath`, `SetUriQuery`, `GetUriQuery`, `SetContentFormat`, `GetContentFormat`, `NewAck`, `NewReset`, `BuildResponse`, and `BuildTextResponse`.
+- **UDP Client & Server (`@When(BuildTarget.HAS_NET)`)**: `CoapClient` (`Dial`, `Send`, `Get`, `Post`, `Put`, `Delete`) and lightweight `CoapServer` (`Bind`, `ServeOne`, `Serve`) built on `std.net.UdpSocket`.
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/coap" = "0.1.0"
+```
+
+```bash
+lin fetch
+```
+
+## Usage
+
+### Pure Binary Codec (Works on Bare-Metal, WASM, JS, and Native)
+
+```lin
+import coap
+
+pub fun Main() -> I64 {
+	var req = coap.Message.New(.Confirmable, coap.MsgCode.GET, 0x7d34 as U16)
+	req.SetUriPath("/sensors/temperature")
+	req.SetUriQuery("unit=celsius")
+
+	let wire = match coap.Encode(req) {
+		.Ok(bytes) => bytes
+		.Err(e) => {
+			Println("encode error: " + e)
+			return 1
+		}
+	}
+
+	if let .Ok(decoded) = coap.Decode(wire) {
+		Println(decoded.msgType.ToString() + " " + decoded.code.ToString() + " " + decoded.GetUriPath())
+	}
+	0
+}
+```
+
+### UDP CoAP Server & Client (`std.net`)
+
+```lin
+import coap
+
+fun Handle(req: coap.Message) -> ?coap.Message {
+	if req.code == coap.MsgCode.GET && req.GetUriPath() == "/hello" {
+		return .Some(coap.Message.BuildTextResponse(req, coap.MsgCode.CONTENT, "hello from lin coap"))
+	}
+	.Some(coap.Message.BuildTextResponse(req, coap.MsgCode.NOT_FOUND, "not found"))
+}
+
+pub fun Main() -> I64 {
+	var server = match coap.CoapServer.Bind("127.0.0.1", coap.DEFAULT_PORT) {
+		.Ok(s) => s
+		.Err(e) => {
+			Println("bind error: " + e)
+			return 1
+		}
+	}
+	defer { server.Close() }
+	_ = server.Serve(Handle)
+	0
+}
+```
+
+## License
+
+Apache-2.0

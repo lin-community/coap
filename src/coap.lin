@@ -1,0 +1,980 @@
+//! Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec and RFC 7959 Block1/Block2 support.
+//!
+//! This core module has zero OS or networking dependencies and works on all Lin targets
+//! including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
+
+/// CoAP protocol version (RFC 7252 §3).
+pub const VERSION: U8 = 1 as U8
+
+/// Default CoAP UDP port (RFC 7252 §6.1).
+pub const DEFAULT_PORT: I64 = 5683
+
+/// Default CoAP over DTLS UDP port (RFC 7252 §6.2).
+pub const DEFAULT_SECURE_PORT: I64 = 5684
+
+/// Payload marker byte separating options from payload (RFC 7252 §3).
+pub const PAYLOAD_MARKER: U8 = 0xFF as U8
+
+/// Maximum RFC 7252 token length in bytes (0..8).
+pub const MAX_TOKEN_LEN: I64 = 8
+
+/// Maximum encodable option delta or length (`269 + 65535`).
+pub const MAX_OPTION_EXT: I64 = 65804
+
+/// RFC 7252 §3 2-bit CoAP message type.
+pub enum MsgType {
+	Confirmable
+	NonConfirmable
+	Acknowledgement
+	Reset
+}
+
+def MsgType {
+	/// Decodes a 2-bit wire type value (`0..3`), returning `.None` for out-of-range values.
+	pub fun FromU8(raw: U8) -> ?MsgType {
+		match raw as I64 {
+			0 => .Some(.Confirmable)
+			1 => .Some(.NonConfirmable)
+			2 => .Some(.Acknowledgement)
+			3 => .Some(.Reset)
+			_ => .None
+		}
+	}
+
+	/// Encodes this message type into its 2-bit wire value (`0..3`).
+
+	pub fun ToU8(self) -> U8 {
+		match self {
+			.Confirmable => 0 as U8
+			.NonConfirmable => 1 as U8
+			.Acknowledgement => 2 as U8
+			.Reset => 3 as U8
+		}
+	}
+}
+
+def MsgType: ToString {
+	/// Returns the standard 3-letter CoAP abbreviation (`CON`, `NON`, `ACK`, or `RST`).
+	pub fun ToString(self) -> String {
+		match self {
+			.Confirmable => "CON"
+			.NonConfirmable => "NON"
+			.Acknowledgement => "ACK"
+			.Reset => "RST"
+		}
+	}
+}
+
+/// Top-level message type aliases matching RFC 7252 mnemonics.
+pub const CON: MsgType = .Confirmable
+pub const NON: MsgType = .NonConfirmable
+pub const ACK: MsgType = .Acknowledgement
+pub const RST: MsgType = .Reset
+
+/// RFC 7252 §12.1 8-bit CoAP message code (`class` in upper 3 bits, `detail` in lower 5 bits).
+pub struct MsgCode {
+	pub raw: U8
+}
+
+def MsgCode {
+	pub const EMPTY: MsgCode = MsgCode{ raw: 0x00 as U8 }
+	pub const GET: MsgCode = MsgCode{ raw: 0x01 as U8 }
+	pub const POST: MsgCode = MsgCode{ raw: 0x02 as U8 }
+	pub const PUT: MsgCode = MsgCode{ raw: 0x03 as U8 }
+	pub const DELETE: MsgCode = MsgCode{ raw: 0x04 as U8 }
+	pub const FETCH: MsgCode = MsgCode{ raw: 0x05 as U8 }
+	pub const PATCH: MsgCode = MsgCode{ raw: 0x06 as U8 }
+	pub const IPATCH: MsgCode = MsgCode{ raw: 0x07 as U8 }
+	pub const CREATED: MsgCode = MsgCode{ raw: 0x41 as U8 }
+	pub const DELETED: MsgCode = MsgCode{ raw: 0x42 as U8 }
+	pub const VALID: MsgCode = MsgCode{ raw: 0x43 as U8 }
+	pub const CHANGED: MsgCode = MsgCode{ raw: 0x44 as U8 }
+	pub const CONTENT: MsgCode = MsgCode{ raw: 0x45 as U8 }
+	pub const CONTINUE: MsgCode = MsgCode{ raw: 0x5F as U8 }
+	pub const BAD_REQUEST: MsgCode = MsgCode{ raw: 0x80 as U8 }
+	pub const UNAUTHORIZED: MsgCode = MsgCode{ raw: 0x81 as U8 }
+	pub const BAD_OPTION: MsgCode = MsgCode{ raw: 0x82 as U8 }
+	pub const FORBIDDEN: MsgCode = MsgCode{ raw: 0x83 as U8 }
+	pub const NOT_FOUND: MsgCode = MsgCode{ raw: 0x84 as U8 }
+	pub const METHOD_NOT_ALLOWED: MsgCode = MsgCode{ raw: 0x85 as U8 }
+	pub const NOT_ACCEPTABLE: MsgCode = MsgCode{ raw: 0x86 as U8 }
+	pub const REQUEST_ENTITY_INCOMPLETE: MsgCode = MsgCode{ raw: 0x88 as U8 }
+	pub const PRECONDITION_FAILED: MsgCode = MsgCode{ raw: 0x8C as U8 }
+	pub const REQUEST_ENTITY_TOO_LARGE: MsgCode = MsgCode{ raw: 0x8D as U8 }
+	pub const UNSUPPORTED_CONTENT_FORMAT: MsgCode = MsgCode{ raw: 0x8F as U8 }
+	pub const INTERNAL_SERVER_ERROR: MsgCode = MsgCode{ raw: 0xA0 as U8 }
+	pub const NOT_IMPLEMENTED: MsgCode = MsgCode{ raw: 0xA1 as U8 }
+	pub const BAD_GATEWAY: MsgCode = MsgCode{ raw: 0xA2 as U8 }
+	pub const SERVICE_UNAVAILABLE: MsgCode = MsgCode{ raw: 0xA3 as U8 }
+	pub const GATEWAY_TIMEOUT: MsgCode = MsgCode{ raw: 0xA4 as U8 }
+	pub const PROXYING_NOT_SUPPORTED: MsgCode = MsgCode{ raw: 0xA5 as U8 }
+
+	// Empty & Request Method Codes (Class 0)
+
+	// Success 2.xx Response Codes (Class 2)
+
+	// Client Error 4.xx Response Codes (Class 4)
+
+	// Server Error 5.xx Response Codes (Class 5)
+
+	/// Constructs a `MsgCode` from a 3-bit `class` (`0..7`) and 5-bit `detail` (`0..31`).
+	pub fun New(class: I64, detail: I64) -> MsgCode {
+		let c = class & 0x07
+		let d = detail & 0x1F
+		MsgCode{ raw: (c << 5 | d) as U8 }
+	}
+
+	/// Wraps a raw wire byte as a `MsgCode`.
+
+	pub fun FromByte(raw: U8) -> MsgCode {
+		MsgCode{ raw: raw }
+	}
+
+	/// Returns the 3-bit code class (`0..7`).
+
+	pub fun CodeClass(self) -> I64 {
+		self.raw as I64 >> 5 & 0x07
+	}
+
+	/// Returns the 5-bit code detail (`0..31`).
+
+	pub fun CodeDetail(self) -> I64 {
+		self.raw as I64 & 0x1F
+	}
+
+	/// Returns `true` if this is the Empty message code (`0.00`).
+
+	pub fun IsEmpty(self) -> Bool {
+		self.raw == 0 as U8
+	}
+
+	/// Returns `true` if this is a request method code (`0.01..0.31`).
+
+	pub fun IsRequest(self) -> Bool {
+		self.CodeClass() == 0 && self.CodeDetail() > 0
+	}
+
+	/// Returns `true` if this is a response code (class 2, 4, or 5).
+
+	pub fun IsResponse(self) -> Bool {
+		let c = self.CodeClass()
+		c == 2 || c == 4 || c == 5
+	}
+
+	/// Returns `true` if this is a `2.xx` Success response code.
+
+	pub fun IsSuccess(self) -> Bool {
+		self.CodeClass() == 2
+	}
+
+	/// Returns `true` if this is a `4.xx` Client Error response code.
+
+	pub fun IsClientError(self) -> Bool {
+		self.CodeClass() == 4
+	}
+
+	/// Returns `true` if this is a `5.xx` Server Error response code.
+
+	pub fun IsServerError(self) -> Bool {
+		self.CodeClass() == 5
+	}
+
+	/// Formats the numeric `c.dd` representation (e.g. `"2.05"` or `"4.04"`).
+
+	pub fun CodeString(self) -> String {
+		let c = self.CodeClass()
+		let d = self.CodeDetail()
+		let sb = StringBuilder.New()
+		sb.AppendI64(c)
+		sb.AppendByte(b'.')
+		if d < 10 {
+			sb.AppendByte(b'0')
+		}
+		sb.AppendI64(d)
+		sb.Build()
+	}
+
+	/// Returns the standard RFC 7252 / RFC 7959 / RFC 8132 reason name, or `""` for unassigned codes.
+
+	pub fun Name(self) -> String {
+		match self.raw as I64 {
+			0x00 => "Empty"
+			0x01 => "GET"
+			0x02 => "POST"
+			0x03 => "PUT"
+			0x04 => "DELETE"
+			0x05 => "FETCH"
+			0x06 => "PATCH"
+			0x07 => "iPATCH"
+			0x41 => "Created"
+			0x42 => "Deleted"
+			0x43 => "Valid"
+			0x44 => "Changed"
+			0x45 => "Content"
+			0x5F => "Continue"
+			0x80 => "Bad Request"
+			0x81 => "Unauthorized"
+			0x82 => "Bad Option"
+			0x83 => "Forbidden"
+			0x84 => "Not Found"
+			0x85 => "Method Not Allowed"
+			0x86 => "Not Acceptable"
+			0x88 => "Request Entity Incomplete"
+			0x8C => "Precondition Failed"
+			0x8D => "Request Entity Too Large"
+			0x8F => "Unsupported Content-Format"
+			0xA0 => "Internal Server Error"
+			0xA1 => "Not Implemented"
+			0xA2 => "Bad Gateway"
+			0xA3 => "Service Unavailable"
+			0xA4 => "Gateway Timeout"
+			0xA5 => "Proxying Not Supported"
+			_ => ""
+		}
+	}
+}
+
+def MsgCode: Eq, ToString {
+	pub fun Eq(self, other: MsgCode) -> Bool {
+		self.raw == other.raw
+	}
+
+	/// Formats this code as `"c.dd Name"` (e.g. `"2.05 Content"`), or `"c.dd"` if unassigned.
+
+	pub fun ToString(self) -> String {
+		let num = self.CodeString()
+		let name = self.Name()
+		if name == "" { return num }
+		num + " " + name
+	}
+}
+
+/// RFC 7252 §12.2, RFC 7641 (Observe), and RFC 7959 (Block1/Block2/Size1/Size2) Option Numbers.
+pub struct OptionNum {}
+
+def OptionNum {
+	pub const IF_MATCH: I64 = 1
+	pub const URI_HOST: I64 = 3
+	pub const ETAG: I64 = 4
+	pub const IF_NONE_MATCH: I64 = 5
+	pub const OBSERVE: I64 = 6
+	pub const URI_PORT: I64 = 7
+	pub const LOCATION_PATH: I64 = 8
+	pub const URI_PATH: I64 = 11
+	pub const CONTENT_FORMAT: I64 = 12
+	pub const MAX_AGE: I64 = 14
+	pub const URI_QUERY: I64 = 15
+	pub const ACCEPT: I64 = 17
+	pub const LOCATION_QUERY: I64 = 20
+	pub const BLOCK2: I64 = 23
+	pub const BLOCK1: I64 = 27
+	pub const SIZE2: I64 = 28
+	pub const PROXY_URI: I64 = 35
+	pub const PROXY_SCHEME: I64 = 39
+	pub const SIZE1: I64 = 60
+}
+
+/// RFC 7252 §12.3 CoAP Content-Format media type identifiers.
+pub struct ContentFormat {}
+
+def ContentFormat {
+	pub const TEXT_PLAIN: U64 = 0 as U64
+	pub const LINK_FORMAT: U64 = 40 as U64
+	pub const XML: U64 = 41 as U64
+	pub const OCTET_STREAM: U64 = 42 as U64
+	pub const EXI: U64 = 47 as U64
+	pub const JSON: U64 = 50 as U64
+	pub const CBOR: U64 = 60 as U64
+}
+
+/// Converts a `String` into a fresh `List[U8]` byte buffer.
+pub fun StringToBytes(s: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < s.Len() {
+		out.Push(s.ByteAt(i))
+		i += 1
+	}
+	out
+}
+
+/// Converts a `List[U8]` byte buffer into a `String`.
+pub fun BytesToString(bytes: List[U8]) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < bytes.Len() {
+		sb.AppendByte(bytes[i])
+		i += 1
+	}
+	sb.Build()
+}
+
+fun CloneBytes(src: List[U8]) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < src.Len() {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+/// Encodes an unsigned integer using RFC 7252 §3.2 variable-length big-endian representation (`0` -> empty).
+pub fun EncodeUint(v: U64) -> List[U8] {
+	let out: List[U8] = []
+	if v == 0 as U64 { return out }
+	var tmp = Array[U8, 8].Zero()
+	var count: I64 = 0
+	var cur = v
+	for cur > 0 as U64 {
+		tmp[count] = (cur & 0xFF as U64) as U8
+		cur = cur >> 8 as U64
+		count += 1
+	}
+	var i = count - 1
+	for i >= 0 {
+		out.Push(tmp[i])
+		i -= 1
+	}
+	out
+}
+
+/// Decodes an RFC 7252 §3.2 variable-length big-endian unsigned integer (`0..8` bytes).
+pub fun DecodeUint(bytes: List[U8]) -> U64 ! String {
+	if bytes.Len() > 8 { return .Err("coap: uint option value exceeds 8 bytes") }
+	var acc: U64 = 0 as U64
+	var i: I64 = 0
+	for i < bytes.Len() {
+		acc = acc << 8 as U64 | bytes[i] as U64
+		i += 1
+	}
+	.Ok(acc)
+}
+
+/// A single CoAP option (option number and raw value bytes).
+pub struct CoapOption {
+	pub number: I64
+	pub value: List[U8]
+}
+
+def CoapOption {
+	/// Creates an option with raw byte `value`.
+	pub fun Bytes(number: I64, value: List[U8]) -> CoapOption {
+		CoapOption{ number: number; value: CloneBytes(value) }
+	}
+
+	/// Creates an option with UTF-8 string `value`.
+
+	pub fun String(number: I64, value: String) -> CoapOption {
+		CoapOption{ number: number; value: StringToBytes(value) }
+	}
+
+	/// Creates an option with an RFC 7252 variable-length unsigned integer `value`.
+
+	pub fun Uint(number: I64, value: U64) -> CoapOption {
+		CoapOption{ number: number; value: EncodeUint(value) }
+	}
+
+	/// Creates an option with a zero-length (empty) value.
+
+	pub fun Empty(number: I64) -> CoapOption {
+		let empty: List[U8] = []
+		CoapOption{ number: number; value: empty }
+	}
+
+	/// Decodes the option value as a `String`.
+
+	pub fun AsString(self) -> String {
+		BytesToString(self.value)
+	}
+
+	/// Decodes the option value as an RFC 7252 variable-length unsigned integer.
+
+	pub fun AsUint(self) -> U64 ! String {
+		DecodeUint(self.value)
+	}
+
+	/// Returns `true` if this option is Critical (RFC 7252 §5.4.1, LSB = 1).
+
+	pub fun IsCritical(self) -> Bool {
+		self.number & 1 != 0
+	}
+
+	/// Returns `true` if this option is UnSafe to forward by proxies (RFC 7252 §5.4.2, bit 1 = 1).
+
+	pub fun IsUnsafe(self) -> Bool {
+		self.number & 2 != 0
+	}
+
+	/// Returns `true` if this option is NoCacheKey (RFC 7252 §5.4.2, `(num & 0x1E) == 0x1C`).
+
+	pub fun IsNoCacheKey(self) -> Bool {
+		self.number & 0x1E == 0x1C
+	}
+}
+
+/// RFC 7959 Block1 / Block2 block-wise transfer option value.
+pub struct BlockOption {
+	/// Zero-based block number (`0..1048575`, 20 bits).
+	pub num: U32
+	/// More blocks follow flag (`M` bit).
+	pub more: Bool
+	/// Block size exponent (`0..6`, representing `2^(szx + 4)` = 16..1024 bytes).
+	pub szx: U8
+}
+
+def BlockOption {
+	/// Constructs a `BlockOption` from block number `num`, `more` flag, and power-of-two `blockSize` (16..1024).
+	pub fun New(num: U32, more: Bool, blockSize: I64) -> BlockOption ! String {
+		if num > 0xFFFFF as U32 {
+			return .Err("coap: block number exceeds 20-bit limit (1048575)")
+		}
+		let szx: U8 = match blockSize {
+			16 => 0 as U8
+			32 => 1 as U8
+			64 => 2 as U8
+			128 => 3 as U8
+			256 => 4 as U8
+			512 => 5 as U8
+			1024 => 6 as U8
+			_ => return .Err("coap: invalid block size (expected power of two in 16..1024)")
+		}
+		.Ok(BlockOption{ num: num; more: more; szx: szx })
+	}
+
+	/// Returns the block payload size in bytes (`2^(szx + 4)`).
+
+	pub fun BlockSize(self) -> I64 {
+		1 << self.szx as I64 + 4
+	}
+
+	/// Encodes this `BlockOption` into its minimal 0..3 byte RFC 7959 wire representation.
+
+	pub fun Encode(self) -> List[U8] ! String {
+		if self.num > 0xFFFFF as U32 {
+			return .Err("coap: block number exceeds 20-bit limit")
+		}
+		if self.szx > 6 as U8 {
+			return .Err("coap: reserved block SZX value 7 (RFC 7959 §2.2)")
+		}
+		let mBit: U64 = if self.more { 0x08 as U64 } else { 0 as U64 }
+		let raw = self.num as U64 << 4 as U64 | mBit | self.szx as U64
+		.Ok(EncodeUint(raw))
+	}
+
+	/// Decodes an RFC 7959 Block1/Block2 option byte sequence (0..3 bytes).
+
+	pub fun Decode(bytes: List[U8]) -> BlockOption ! String {
+		if bytes.Len() > 3 { return .Err("coap: block option exceeds 3 bytes") }
+		let raw = try DecodeUint(bytes)
+		let szx = (raw & 0x07 as U64) as U8
+		if szx == 7 as U8 {
+			return .Err("coap: reserved block SZX value 7 (RFC 7959 §2.2)")
+		}
+		let more = raw & 0x08 as U64 != 0 as U64
+		let num = (raw >> 4 as U64) as U32
+		.Ok(BlockOption{ num: num; more: more; szx: szx })
+	}
+
+	/// Wraps this `BlockOption` as a `CoapOption` with option number `optNum` (`OptionNum.BLOCK1` or `OptionNum.BLOCK2`).
+
+	pub fun ToOption(self, optNum: I64) -> CoapOption ! String {
+		let bytes = try self.Encode()
+		.Ok(CoapOption{ number: optNum; value: bytes })
+	}
+}
+
+/// An RFC 7252 CoAP message.
+pub struct Message {
+	pub msgType: MsgType
+	pub code: MsgCode
+	pub messageId: U16
+	pub token: List[U8]
+	pub options: List[CoapOption]
+	pub payload: List[U8]
+}
+
+def Message {
+	/// Constructs a new empty `Message` with the given type, code, and message ID.
+	pub fun New(msgType: MsgType, code: MsgCode, messageId: U16) -> Message {
+		let emptyTok: List[U8] = []
+		let emptyOpts: List[CoapOption] = []
+		let emptyPay: List[U8] = []
+		Message{
+			msgType: msgType
+			code: code
+			messageId: messageId
+			token: emptyTok
+			options: emptyOpts
+			payload: emptyPay
+		}
+	}
+
+	/// Constructs a request message with token and `Uri-Path` options populated from `uriPath`.
+
+	pub fun NewRequest(msgType: MsgType, code: MsgCode, messageId: U16, token: List[U8], uriPath: String) -> Message {
+		var msg = Message.New(msgType, code, messageId)
+		msg.token = CloneBytes(token)
+		if uriPath != "" && uriPath != "/" {
+			msg.SetUriPath(uriPath)
+		}
+		msg
+	}
+
+	/// Creates an Empty `ACK` matching `req.messageId` (RFC 7252 §4.2).
+
+	pub fun NewAck(req: Message) -> Message {
+		Message.New(.Acknowledgement, MsgCode.EMPTY, req.messageId)
+	}
+
+	/// Creates an Empty `RST` matching `req.messageId` (RFC 7252 §4.2).
+
+	pub fun NewReset(req: Message) -> Message {
+		Message.New(.Reset, MsgCode.EMPTY, req.messageId)
+	}
+
+	/// Builds a CoAP response echoing `req`'s token and message ID (piggybacked `ACK` for `CON`, `NON` for `NON`).
+
+	pub fun BuildResponse(req: Message, code: MsgCode, payload: List[U8]) -> Message {
+		let respType: MsgType = match req.msgType {
+			.Confirmable => .Acknowledgement
+			_ => .NonConfirmable
+		}
+		var resp = Message.New(respType, code, req.messageId)
+		resp.token = CloneBytes(req.token)
+		resp.payload = CloneBytes(payload)
+		resp
+	}
+
+	/// Builds a `text/plain` CoAP response for `req`.
+
+	pub fun BuildTextResponse(req: Message, code: MsgCode, text: String) -> Message {
+		var resp = Message.BuildResponse(req, code, StringToBytes(text))
+		resp.SetContentFormat(ContentFormat.TEXT_PLAIN)
+		resp
+	}
+
+	/// Appends an option to this message.
+
+	pub fun AddOption(var self, opt: CoapOption) {
+		self.options.Push(opt)
+	}
+
+	/// Appends a UTF-8 string option.
+
+	pub fun AddStringOption(var self, number: I64, value: String) {
+		self.options.Push(CoapOption.String(number, value))
+	}
+
+	/// Appends a variable-length unsigned integer option.
+
+	pub fun AddUintOption(var self, number: I64, value: U64) {
+		self.options.Push(CoapOption.Uint(number, value))
+	}
+
+	/// Removes all options with the given option `number`.
+
+	pub fun RemoveOptions(var self, number: I64) {
+		let kept: List[CoapOption] = []
+		var i: I64 = 0
+		for i < self.options.Len() {
+			if self.options[i].number != number {
+				kept.Push(self.options[i])
+			}
+			i += 1
+		}
+		self.options = kept
+	}
+
+	/// Returns all options matching `number` in message order.
+
+	pub fun GetOptions(self, number: I64) -> List[CoapOption] {
+		let matched: List[CoapOption] = []
+		var i: I64 = 0
+		for i < self.options.Len() {
+			if self.options[i].number == number {
+				matched.Push(self.options[i])
+			}
+			i += 1
+		}
+		matched
+	}
+
+	/// Returns the first option matching `number`, or `.None` if absent.
+
+	pub fun GetFirstOption(self, number: I64) -> ?CoapOption {
+		var i: I64 = 0
+		for i < self.options.Len() {
+			if self.options[i].number == number { return .Some(self.options[i]) }
+			i += 1
+		}
+		.None
+	}
+
+	/// Replaces the message payload bytes.
+
+	pub fun SetPayload(var self, payload: List[U8]) {
+		self.payload = CloneBytes(payload)
+	}
+
+	/// Replaces the message payload with UTF-8 string bytes.
+
+	pub fun SetPayloadString(var self, text: String) {
+		self.payload = StringToBytes(text)
+	}
+
+	/// Returns the message payload decoded as a `String`.
+
+	pub fun PayloadString(self) -> String {
+		BytesToString(self.payload)
+	}
+
+	/// Replaces `Uri-Path` options by splitting `path` on `/` (ignoring leading/trailing/empty segments).
+
+	pub fun SetUriPath(var self, path: String) {
+		self.RemoveOptions(OptionNum.URI_PATH)
+		let n = path.Len()
+		var pos: I64 = 0
+		for pos < n {
+			var slash = pos
+			for slash < n && path.ByteAt(slash) != b'/' {
+				slash += 1
+			}
+			if slash > pos {
+				self.AddStringOption(OptionNum.URI_PATH, path.Slice(pos, slash))
+			}
+			pos = slash + 1
+		}
+	}
+
+	/// Reconstructs the normalized URI path from all `Uri-Path` options (always prefixed with `/`).
+
+	pub fun GetUriPath(self) -> String {
+		let segs = self.GetOptions(OptionNum.URI_PATH)
+		if segs.Len() == 0 { return "/" }
+		let sb = StringBuilder.New()
+		var i: I64 = 0
+		for i < segs.Len() {
+			sb.AppendByte(b'/')
+			sb.Append(segs[i].AsString())
+			i += 1
+		}
+		sb.Build()
+	}
+
+	/// Replaces `Uri-Query` options by splitting `query` on `&` (stripping a leading `?` if present).
+
+	pub fun SetUriQuery(var self, query: String) {
+		self.RemoveOptions(OptionNum.URI_QUERY)
+		let q = if query.Len() > 0 && query.ByteAt(0) == b'?' { query.Slice(1, query.Len()) } else { query }
+		let n = q.Len()
+		var pos: I64 = 0
+		for pos < n {
+			var amp = pos
+			for amp < n && q.ByteAt(amp) != b'&' {
+				amp += 1
+			}
+			if amp > pos {
+				self.AddStringOption(OptionNum.URI_QUERY, q.Slice(pos, amp))
+			}
+			pos = amp + 1
+		}
+	}
+
+	/// Returns all `Uri-Query` option values as a `List[String]`.
+
+	pub fun GetUriQuery(self) -> List[String] {
+		let opts = self.GetOptions(OptionNum.URI_QUERY)
+		let out: List[String] = []
+		var i: I64 = 0
+		for i < opts.Len() {
+			out.Push(opts[i].AsString())
+			i += 1
+		}
+		out
+	}
+
+	/// Sets the `Content-Format` option (replacing any existing `Content-Format`).
+
+	pub fun SetContentFormat(var self, cf: U64) {
+		self.RemoveOptions(OptionNum.CONTENT_FORMAT)
+		self.AddUintOption(OptionNum.CONTENT_FORMAT, cf)
+	}
+
+	/// Returns the `Content-Format` option value if present and valid.
+
+	pub fun GetContentFormat(self) -> ?U64 {
+		match self.GetFirstOption(OptionNum.CONTENT_FORMAT) {
+			.Some(opt) => match opt.AsUint() {
+				.Ok(v) => .Some(v)
+				.Err(_) => .None
+			}
+			.None => .None
+		}
+	}
+
+	/// Sets the RFC 7959 `Block1` option (replacing any previous `Block1`).
+
+	pub fun SetBlock1(var self, block: BlockOption) -> Unit ! String {
+		let opt = try block.ToOption(OptionNum.BLOCK1)
+		self.RemoveOptions(OptionNum.BLOCK1)
+		self.AddOption(opt)
+		.Ok(.())
+	}
+
+	/// Decodes the RFC 7959 `Block1` option if present.
+
+	pub fun GetBlock1(self) -> ?BlockOption ! String {
+		match self.GetFirstOption(OptionNum.BLOCK1) {
+			.Some(opt) => {
+				let b = try BlockOption.Decode(opt.value)
+				.Ok(.Some(b))
+			}
+			.None => .Ok(.None)
+		}
+	}
+
+	/// Sets the RFC 7959 `Block2` option (replacing any previous `Block2`).
+
+	pub fun SetBlock2(var self, block: BlockOption) -> Unit ! String {
+		let opt = try block.ToOption(OptionNum.BLOCK2)
+		self.RemoveOptions(OptionNum.BLOCK2)
+		self.AddOption(opt)
+		.Ok(.())
+	}
+
+	/// Decodes the RFC 7959 `Block2` option if present.
+
+	pub fun GetBlock2(self) -> ?BlockOption ! String {
+		match self.GetFirstOption(OptionNum.BLOCK2) {
+			.Some(opt) => {
+				let b = try BlockOption.Decode(opt.value)
+				.Ok(.Some(b))
+			}
+			.None => .Ok(.None)
+		}
+	}
+
+	/// Serializes this message to RFC 7252 wire bytes.
+
+	pub fun Encode(self) -> List[U8] ! String {
+		Encode(self)
+	}
+}
+
+/// Stable insertion sort of options by ascending option number, preserving order of repeatable options.
+fun StableSortOptions(opts: List[CoapOption]) -> List[CoapOption] {
+	let sorted: List[CoapOption] = []
+	var i: I64 = 0
+	for i < opts.Len() {
+		sorted.Push(opts[i])
+		var j = sorted.Len() - 1
+		for j > 0 && sorted[j - 1].number > sorted[j].number {
+			let tmp = sorted[j - 1]
+			sorted.Set(j - 1, sorted[j])
+			sorted.Set(j, tmp)
+			j -= 1
+		}
+		i += 1
+	}
+	sorted
+}
+
+fun EncodeOptNibble(val: I64) -> I64 {
+	if val < 13 { return val }
+	if val < 269 { return 13 }
+	14
+}
+
+fun AppendOptExtended(out: List[U8], val: I64) {
+	if val < 13 { return }
+	if val < 269 {
+		out.Push((val - 13) as U8)
+		return
+	}
+	let ext = val - 269
+	out.Push((ext >> 8 & 0xFF) as U8)
+	out.Push((ext & 0xFF) as U8)
+}
+
+/// Encodes a CoAP `Message` into RFC 7252 wire bytes (canonically sorting options stably by number).
+pub fun Encode(msg: Message) -> List[U8] ! String {
+	let tkl = msg.token.Len()
+	if tkl > MAX_TOKEN_LEN { return .Err("coap: token length exceeds 8 bytes") }
+	if msg.code.IsEmpty() && (tkl > 0 || msg.options.Len() > 0 || msg.payload.Len() > 0) {
+		return .Err("coap: empty message (0.00) must not carry token, options, or payload (RFC 7252 §4.1)")
+	}
+
+	let out: List[U8] = []
+	let b0 = (VERSION as I64 << 6 | (msg.msgType.ToU8() as I64 & 0x03) << 4 | tkl & 0x0F) as U8
+	out.Push(b0)
+	out.Push(msg.code.raw)
+	out.Push((msg.messageId as I64 >> 8 & 0xFF) as U8)
+	out.Push((msg.messageId as I64 & 0xFF) as U8)
+
+	var ti: I64 = 0
+	for ti < tkl {
+		out.Push(msg.token[ti])
+		ti += 1
+	}
+
+	let sortedOpts = StableSortOptions(msg.options)
+	var prevNum: I64 = 0
+	var oi: I64 = 0
+	for oi < sortedOpts.Len() {
+		let opt = sortedOpts[oi]
+		if opt.number < 0 { return .Err("coap: negative option number") }
+		let delta = opt.number - prevNum
+		let optLen = opt.value.Len()
+		if delta > MAX_OPTION_EXT {
+			return .Err("coap: option delta exceeds 16-bit extended maximum (65804)")
+		}
+		if optLen > MAX_OPTION_EXT {
+			return .Err("coap: option value length exceeds 16-bit extended maximum (65804)")
+		}
+		let dNib = EncodeOptNibble(delta)
+		let lNib = EncodeOptNibble(optLen)
+		out.Push((dNib << 4 | lNib) as U8)
+		AppendOptExtended(out, delta)
+		AppendOptExtended(out, optLen)
+		var vi: I64 = 0
+		for vi < optLen {
+			out.Push(opt.value[vi])
+			vi += 1
+		}
+		prevNum = opt.number
+		oi += 1
+	}
+
+	if msg.payload.Len() > 0 {
+		out.Push(PAYLOAD_MARKER)
+		var pi: I64 = 0
+		for pi < msg.payload.Len() {
+			out.Push(msg.payload[pi])
+			pi += 1
+		}
+	}
+
+	.Ok(out)
+}
+
+fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64) ! String {
+	if nibble < 13 { return .Ok(.(nibble, pos)) }
+	if nibble == 13 {
+		if pos >= data.Len() {
+			return .Err("coap: truncated 8-bit extended option field")
+		}
+		return .Ok(.(data[pos] as I64 + 13, pos + 1))
+	}
+	if nibble == 14 {
+		if pos + 1 >= data.Len() {
+			return .Err("coap: truncated 16-bit extended option field")
+		}
+		let hi = data[pos] as I64
+		let lo = data[pos + 1] as I64
+		return .Ok(.((hi << 8 | lo) + 269, pos + 2))
+	}
+	.Err("coap: reserved option nibble 15 in option header (RFC 7252 §3.1)")
+}
+
+/// Decodes RFC 7252 wire bytes into a `Message`, rejecting malformed packets strictly per RFC 7252 §3 & §4.1.
+pub fun Decode(data: List[U8]) -> Message ! String {
+	let n = data.Len()
+	if n < 4 { return .Err("coap: packet shorter than 4-byte header") }
+
+	let b0 = data[0] as I64
+	let ver = b0 >> 6 & 0x03
+	if ver != VERSION as I64 {
+		return .Err("coap: unsupported protocol version: " + I64ToString(ver))
+	}
+
+	let msgType = match MsgType.FromU8((b0 >> 4 & 0x03) as U8) {
+
+		.Some(t) => t
+		.None => return .Err("coap: invalid message type")
+	}
+
+	let tkl = b0 & 0x0F
+	if tkl > MAX_TOKEN_LEN {
+		return .Err("coap: invalid token length > 8 (RFC 7252 §3)")
+	}
+	if n < 4 + tkl { return .Err("coap: packet truncated inside token") }
+
+	let code = MsgCode.FromByte(data[1])
+	let messageId = (data[2] as I64 << 8 | data[3] as I64) as U16
+
+	if code.IsEmpty() && (tkl > 0 || n > 4) {
+		return .Err("coap: empty message (0.00) must be exactly 4 bytes (RFC 7252 §4.1)")
+	}
+
+	let token: List[U8] = []
+	var ti: I64 = 0
+	for ti < tkl {
+		token.Push(data[4 + ti])
+		ti += 1
+	}
+
+	let options: List[CoapOption] = []
+	let payload: List[U8] = []
+	var pos = 4 + tkl
+	var optNum: I64 = 0
+
+	for pos < n {
+		let hdr = data[pos]
+		if hdr == PAYLOAD_MARKER {
+			pos += 1
+			if pos >= n {
+				return .Err("coap: payload marker 0xFF followed by zero-length payload (RFC 7252 §3)")
+			}
+			for pos < n {
+				payload.Push(data[pos])
+				pos += 1
+			}
+			break
+		}
+		pos += 1
+		let dNib = hdr as I64 >> 4 & 0x0F
+		let lNib = hdr as I64 & 0x0F
+
+		let dPair = try DecodeOptExtended(data, pos, dNib)
+		let delta = dPair.0
+		pos = dPair.1
+
+		let lPair = try DecodeOptExtended(data, pos, lNib)
+		let optLen = lPair.0
+		pos = lPair.1
+
+		if pos + optLen > n {
+			return .Err("coap: option value truncated past end of packet")
+		}
+		optNum += delta
+		let val: List[U8] = []
+		var vi: I64 = 0
+		for vi < optLen {
+			val.Push(data[pos + vi])
+			vi += 1
+		}
+		pos += optLen
+		options.Push(CoapOption{ number: optNum; value: val })
+	}
+
+	.Ok(Message{
+		msgType: msgType
+		code: code
+		messageId: messageId
+		token: token
+		options: options
+		payload: payload
+	})
+}
+
+/// Returns `true` if two byte slices have identical length and contents.
+pub fun BytesEqual(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}

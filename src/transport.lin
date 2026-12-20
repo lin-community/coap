@@ -1,0 +1,228 @@
+//! RFC 7252 CoAP UDP client and server built on `std.net.UdpSocket`.
+//!
+//! Available on all targets with `BuildTarget.HAS_NET`.
+
+@file:When(BuildTarget.HAS_NET)
+
+import std.net
+
+pub const DEFAULT_MAX_PACKET_SIZE: I64 = 4096
+
+pub struct CoapClient {
+	sock: net.UdpSocket
+	pub host: String
+	pub port: I64
+	nextMsgId: U16
+	nextToken: U64
+	pub maxPacketSize: I64
+}
+
+def CoapClient {
+	/// Default UDP datagram receive buffer size for CoAP packets.
+
+	/// UDP CoAP client backed by `std.net.UdpSocket`.
+
+	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port`.
+	pub fun Dial(host: String, port: I64) -> CoapClient ! String {
+		if port <= 0 || port > 65535 {
+			return .Err("coap: invalid port: " + I64ToString(port))
+		}
+		let ip = try net.ResolveHost(host)
+		let sock = try net.UdpSocket.Bind("0.0.0.0", 0)
+		.Ok(CoapClient{
+			sock: sock
+			host: ip
+			port: port
+			nextMsgId: 1 as U16
+			nextToken: 1 as U64
+			maxPacketSize: DEFAULT_MAX_PACKET_SIZE
+		})
+	}
+
+	/// Returns the locally bound ephemeral UDP port.
+
+	pub fun LocalPort(self) -> I64 {
+		self.sock.Port()
+	}
+
+	/// Allocates the next monotonically increasing 16-bit CoAP Message ID.
+
+	pub fun NextMessageId(var self) -> U16 {
+		let id = self.nextMsgId
+		self.nextMsgId = (self.nextMsgId as I64 + 1 & 0xFFFF) as U16
+		id
+	}
+
+	/// Allocates the next 4-byte CoAP request token.
+
+	pub fun NextToken(var self) -> List[U8] {
+		let t = self.nextToken
+		self.nextToken = self.nextToken + 1 as U64
+		let out: List[U8] = [(t >> 24 as U64 & 0xFF as U64) as U8, (t >> 16 as U64 & 0xFF as U64) as U8, (t >> 8 as U64 & 0xFF as U64) as U8, (t & 0xFF as U64) as U8]
+		out
+	}
+
+	/// Encodes and transmits `msg` without waiting for a response (useful for `NON`, `ACK`, or `RST`).
+
+	pub fun SendNoWait(self, msg: Message) -> Unit ! String {
+		let wire = try Encode(msg)
+		_ = try self.sock.SendTo(BytesToString(wire), self.host, self.port)
+		.Ok(.())
+	}
+
+	/// Sends `msg` and waits for the matching CoAP response (matching token or Message ID).
+	///
+	/// Supports both piggybacked responses (`ACK` with response code) and separate responses
+	/// (empty `ACK` followed by a `CON`/`NON` response carrying the matching token).
+
+	pub fun Send(var self, msg: Message) -> Message ! String {
+		try self.SendNoWait(msg)
+		let cap = if self.maxPacketSize > 0 { self.maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
+		for {
+			let pkt = try self.sock.RecvFrom(cap)
+			let decoded = match Decode(StringToBytes(pkt.data)) {
+				.Ok(m) => m
+				.Err(_) => continue
+			}
+			// Reset matching our Message ID terminates the exchange immediately.
+			if decoded.msgType == .Reset && decoded.messageId == msg.messageId {
+				return .Ok(decoded)
+			}
+			// Empty ACK to a confirmable request signals a separate response is forthcoming; keep waiting.
+			if decoded.msgType == .Acknowledgement && decoded.code.IsEmpty() && decoded.messageId == msg.messageId {
+				if msg.code.IsEmpty() { return .Ok(decoded) }
+				continue
+			}
+			// Match response by token (and Message ID if piggybacked ACK).
+			if BytesEqual(decoded.token, msg.token) {
+				if decoded.msgType == .Confirmable {
+					// Acknowledge separate confirmable response per RFC 7252 §5.2.2.
+					_ = self.SendNoWait(Message.NewAck(decoded))
+				}
+				return .Ok(decoded)
+			}
+		}
+		.Err("coap: receive loop terminated")
+	}
+
+	/// Sends a confirmable `GET` request to `path` and returns the server's response.
+
+	pub fun Get(var self, path: String) -> Message ! String {
+		let msgId = self.NextMessageId()
+		let tok = self.NextToken()
+		let req = Message.NewRequest(.Confirmable, MsgCode.GET, msgId, tok, path)
+		self.Send(req)
+	}
+
+	/// Sends a confirmable `POST` request with `contentFormat` and `payload` to `path`.
+
+	pub fun Post(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! String {
+		let msgId = self.NextMessageId()
+		let tok = self.NextToken()
+		var req = Message.NewRequest(.Confirmable, MsgCode.POST, msgId, tok, path)
+		req.SetContentFormat(contentFormat)
+		req.SetPayload(payload)
+		self.Send(req)
+	}
+
+	/// Sends a confirmable `PUT` request with `contentFormat` and `payload` to `path`.
+
+	pub fun Put(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! String {
+		let msgId = self.NextMessageId()
+		let tok = self.NextToken()
+		var req = Message.NewRequest(.Confirmable, MsgCode.PUT, msgId, tok, path)
+		req.SetContentFormat(contentFormat)
+		req.SetPayload(payload)
+		self.Send(req)
+	}
+
+	/// Sends a confirmable `DELETE` request to `path`.
+
+	pub fun Delete(var self, path: String) -> Message ! String {
+		let msgId = self.NextMessageId()
+		let tok = self.NextToken()
+		let req = Message.NewRequest(.Confirmable, MsgCode.DELETE, msgId, tok, path)
+		self.Send(req)
+	}
+}
+
+def CoapClient: Close {
+	/// Closes the underlying UDP socket (idempotent).
+	pub fun Close(var self) {
+		self.sock.Close()
+	}
+}
+
+pub struct CoapServer {
+	sock: net.UdpSocket
+	pub maxPacketSize: I64
+}
+
+def CoapServer {
+	/// Lightweight UDP CoAP server backed by `std.net.UdpSocket`.
+
+	/// Binds a CoAP UDP server on IPv4 `host:port` (pass `0` for an ephemeral port).
+	pub fun Bind(host: String, port: I64) -> CoapServer ! String {
+		let sock = try net.UdpSocket.Bind(host, port)
+		.Ok(CoapServer{ sock: sock; maxPacketSize: DEFAULT_MAX_PACKET_SIZE })
+	}
+
+	/// Returns the bound local UDP port.
+
+	pub fun Port(self) -> I64 {
+		self.sock.Port()
+	}
+
+	/// Receives and handles a single CoAP UDP datagram using `handler`.
+	///
+	/// If `handler` returns `.Some(resp)`, `resp` is encoded and sent back to the sender.
+
+	pub fun ServeOne(self, handler: (Message) -> ?Message) -> Unit ! String {
+		let cap = if self.maxPacketSize > 0 { self.maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
+		let pkt = try self.sock.RecvFrom(cap)
+		let raw = StringToBytes(pkt.data)
+		let req = match Decode(raw) {
+			.Ok(m) => m
+			.Err(e) => {
+				// RFC 7252 §4.2: If a CON message has a format error and 4-byte header is readable, reply with RST.
+				if raw.Len() >= 4 {
+					let t = raw[0] as I64 >> 4 & 0x03
+					if t == 0 {
+						let mid = (raw[2] as I64 << 8 | raw[3] as I64) as U16
+						let rst = Message.New(.Reset, MsgCode.EMPTY, mid)
+						if let .Ok(rstWire) = Encode(rst) {
+							_ = self.sock.SendTo(BytesToString(rstWire), pkt.host, pkt.port)
+						}
+					}
+				}
+				return .Err(e)
+			}
+		}
+		if let .Some(resp) = handler(req) {
+			let wire = try Encode(resp)
+			_ = try self.sock.SendTo(BytesToString(wire), pkt.host, pkt.port)
+		}
+		.Ok(.())
+	}
+
+	/// Continuously serves incoming CoAP datagrams until the socket is closed or returns a fatal error.
+
+	pub fun Serve(self, handler: (Message) -> ?Message) -> Unit ! String {
+		for {
+			match self.ServeOne(handler) {
+				.Ok(_) => {}
+				.Err(e) => {
+					if e.StartsWith("udp ") { return .Err(e) }
+				}
+			}
+		}
+		.Ok(.())
+	}
+}
+
+def CoapServer: Close {
+	/// Closes the underlying UDP socket (idempotent).
+	pub fun Close(var self) {
+		self.sock.Close()
+	}
+}

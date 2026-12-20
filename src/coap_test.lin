@@ -1,0 +1,653 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BytesOf(s: String) -> List[U8] {
+	StringToBytes(s)
+}
+
+fun RepeatByte(b: U8, count: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < count {
+		out.Push(b)
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestMsgTypesAndCodes(t: ^testing.Test) {
+	t.Equal(CON.ToU8(), 0 as U8)
+	t.Equal(NON.ToU8(), 1 as U8)
+	t.Equal(ACK.ToU8(), 2 as U8)
+	t.Equal(RST.ToU8(), 3 as U8)
+	t.Equal(CON.ToString(), "CON")
+	t.Equal(NON.ToString(), "NON")
+	t.Equal(ACK.ToString(), "ACK")
+	t.Equal(RST.ToString(), "RST")
+
+	// WORKAROUND(lin): t.Equal compares ?T and value structs by stack address
+	t.Assert(MsgType.FromU8(0 as U8) == .Some(.Confirmable), "FromU8(0) == Confirmable")
+	t.Assert(MsgType.FromU8(3 as U8) == .Some(.Reset), "FromU8(3) == Reset")
+	t.Assert(MsgType.FromU8(4 as U8) == .None, "FromU8(4) == None")
+
+	t.Assert(MsgCode.EMPTY.IsEmpty(), "0.00 must be Empty")
+	t.Assert(!MsgCode.EMPTY.IsRequest(), "0.00 is not a request")
+	t.Equal(MsgCode.EMPTY.ToString(), "0.00 Empty")
+
+	t.Assert(MsgCode.GET.IsRequest(), "GET must be request")
+	t.Equal(MsgCode.GET.CodeClass(), 0)
+	t.Equal(MsgCode.GET.CodeDetail(), 1)
+	t.Equal(MsgCode.GET.CodeString(), "0.01")
+	t.Equal(MsgCode.GET.ToString(), "0.01 GET")
+
+	t.Equal(MsgCode.CREATED.ToString(), "2.01 Created")
+	t.Equal(MsgCode.DELETED.ToString(), "2.02 Deleted")
+	t.Equal(MsgCode.VALID.ToString(), "2.03 Valid")
+	t.Equal(MsgCode.CHANGED.ToString(), "2.04 Changed")
+	t.Equal(MsgCode.CONTENT.CodeClass(), 2)
+	t.Equal(MsgCode.CONTENT.CodeDetail(), 5)
+	t.Equal(MsgCode.CONTENT.ToString(), "2.05 Content")
+	t.Assert(MsgCode.CONTENT.IsResponse(), "2.05 is a response")
+	t.Assert(MsgCode.CONTENT.IsSuccess(), "2.05 is success")
+
+	t.Equal(MsgCode.BAD_REQUEST.ToString(), "4.00 Bad Request")
+	t.Equal(MsgCode.NOT_FOUND.CodeClass(), 4)
+	t.Equal(MsgCode.NOT_FOUND.CodeDetail(), 4)
+	t.Equal(MsgCode.NOT_FOUND.ToString(), "4.04 Not Found")
+	t.Assert(MsgCode.NOT_FOUND.IsClientError(), "4.04 is client error")
+	t.Equal(MsgCode.METHOD_NOT_ALLOWED.ToString(), "4.05 Method Not Allowed")
+
+	t.Equal(MsgCode.INTERNAL_SERVER_ERROR.CodeClass(), 5)
+	t.Equal(MsgCode.INTERNAL_SERVER_ERROR.CodeDetail(), 0)
+	t.Equal(MsgCode.INTERNAL_SERVER_ERROR.ToString(), "5.00 Internal Server Error")
+	t.Assert(MsgCode.INTERNAL_SERVER_ERROR.IsServerError(), "5.00 is server error")
+
+	let custom = MsgCode.New(2, 5)
+	t.Assert(custom == MsgCode.CONTENT, "MsgCode.New(2, 5) == CONTENT")
+	let unassigned = MsgCode.New(3, 12)
+	t.Equal(unassigned.CodeString(), "3.12")
+	t.Equal(unassigned.ToString(), "3.12")
+}
+
+@Test
+fun TestRfc7252WireVectors(t: ^testing.Test) {
+	// Vector 1: RFC 7252 Figure 7 - CON GET /temperature, MID = 0x7d34, TKL = 0
+	var req = Message.New(.Confirmable, MsgCode.GET, 0x7d34 as U16)
+	req.SetUriPath("/temperature")
+	let reqWire = match Encode(req) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	// Header: Ver=1(01), T=CON(00), TKL=0(0000) -> 0x40; Code=0.01; MID=0x7d34
+	// Option: Uri-Path(11): delta=11(0xB), len=11(0xB) -> 0xBB + "temperature"
+	let expectedReq: List[U8] = [0x40 as U8, 0x01 as U8, 0x7d as U8, 0x34 as U8, 0xbb as U8, b't', b'e', b'm', b'p', b'e', b'r', b'a', b't', b'u', b'r', b'e']
+	t.Assert(BytesEqual(reqWire, expectedReq), "CON GET /temperature wire bytes mismatch")
+
+	let decReq = match Decode(reqWire) {
+
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e)
+			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
+		}
+	}
+
+	t.Assert(decReq.msgType == .Confirmable, "expected CON")
+	t.Equal(decReq.code.raw, MsgCode.GET.raw)
+	t.Equal(decReq.messageId, 0x7d34 as U16)
+	t.Equal(decReq.token.Len(), 0)
+	t.Equal(decReq.GetUriPath(), "/temperature")
+	t.Equal(decReq.payload.Len(), 0)
+
+	// Vector 2: RFC 7252 Figure 7 - Piggybacked ACK 2.05 Content "22.3 C", MID = 0x7d34
+	let resp = Message.BuildResponse(decReq, MsgCode.CONTENT, BytesOf("22.3 C"))
+	let respWire = match Encode(resp) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	// Header: Ver=1(01), T=ACK(10), TKL=0 -> 0x60; Code=2.05(0x45); MID=0x7d34; 0xFF; "22.3 C"
+	let expectedResp: List[U8] = [0x60 as U8, 0x45 as U8, 0x7d as U8, 0x34 as U8, 0xff as U8, b'2', b'2', b'.', b'3', b' ', b'C']
+	t.Assert(BytesEqual(respWire, expectedResp), "ACK 2.05 wire bytes mismatch")
+
+	let decResp = match Decode(respWire) {
+
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e)
+			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
+		}
+	}
+
+	t.Assert(decResp.msgType == .Acknowledgement, "expected ACK")
+	t.Equal(decResp.code.raw, MsgCode.CONTENT.raw)
+	t.Equal(decResp.messageId, 0x7d34 as U16)
+	t.Equal(decResp.PayloadString(), "22.3 C")
+
+	// Vector 3: Empty CON Ping & Empty RST
+	let ping = Message.New(.Confirmable, MsgCode.EMPTY, 0x1234 as U16)
+	let pingWire = match Encode(ping) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	let expectedPing: List[U8] = [0x40 as U8, 0x00 as U8, 0x12 as U8, 0x34 as U8]
+	t.Assert(BytesEqual(pingWire, expectedPing), "empty ping wire mismatch")
+
+	let rst = Message.NewReset(ping)
+	let rstWire = match Encode(rst) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	let expectedRst: List[U8] = [0x70 as U8, 0x00 as U8, 0x12 as U8, 0x34 as U8]
+	t.Assert(BytesEqual(rstWire, expectedRst), "empty reset wire mismatch")
+}
+
+@Test
+fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
+	// Test boundary deltas & lengths: 0, 12, 13 (+1 byte), 268 (+1 byte max), 269 (+2 bytes min), 1000 (+2 bytes)
+	let tok: List[U8] = [0xde as U8, 0xad as U8, 0xbe as U8, 0xef as U8, 0x01 as U8, 0x02 as U8, 0x03 as U8, 0x04 as U8]
+	var msg = Message.New(.Confirmable, MsgCode.POST, 0xabcd as U16)
+	msg.token = tok
+
+	// Add options intentionally OUT OF ORDER, including repeated Uri-Path and Uri-Query
+	msg.AddStringOption(OptionNum.URI_QUERY, "b=2")
+	msg.AddOption(CoapOption.Bytes(2000, RepeatByte(b'z', 300))) // 16-bit delta & 16-bit len (>269)
+	msg.AddStringOption(OptionNum.URI_PATH, "v1")
+	msg.AddOption(CoapOption.Bytes(300, RepeatByte(b'y', 269))) // 16-bit delta & 16-bit len (=269)
+	msg.AddStringOption(OptionNum.URI_PATH, "devices")
+	msg.AddStringOption(OptionNum.URI_QUERY, "a=1")
+	msg.AddStringOption(OptionNum.URI_HOST, "iot.local")
+	msg.AddOption(CoapOption.Bytes(26, RepeatByte(b'x', 13))) // 8-bit delta (=11) & 8-bit len (=13)
+	msg.AddOption(CoapOption.Bytes(31, RepeatByte(b'w', 268))) // 8-bit len max (=268)
+	msg.AddStringOption(OptionNum.URI_PATH, "42")
+	msg.AddUintOption(OptionNum.OBSERVE, 0 as U64) // zero-length uint
+	msg.AddUintOption(OptionNum.MAX_AGE, 60000 as U64)
+	msg.SetContentFormat(ContentFormat.JSON)
+	msg.SetPayloadString("{\"ok\":true}")
+
+	let wire = match Encode(msg) {
+
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail("encode failed: " + e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+
+	let dec = match Decode(wire) {
+
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("decode failed: " + e)
+			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
+		}
+	}
+
+	t.Assert(dec.msgType == .Confirmable, "expected CON")
+	t.Equal(dec.code.raw, MsgCode.POST.raw)
+	t.Equal(dec.messageId, 0xabcd as U16)
+	t.Assert(BytesEqual(dec.token, tok), "8-byte token mismatch")
+	t.Equal(dec.PayloadString(), "{\"ok\":true}")
+
+	// Verify stable sort preserved order of repeated Uri-Path & Uri-Query options
+	t.Equal(dec.GetUriPath(), "/v1/devices/42")
+	let queries = dec.GetUriQuery()
+	t.Equal(queries.Len(), 2)
+	t.Equal(queries[0], "b=2")
+	t.Equal(queries[1], "a=1")
+
+	// Verify sorted option numbers are non-decreasing
+	var prev: I64 = 0
+	var i: I64 = 0
+	for i < dec.options.Len() {
+		t.Assert(dec.options[i].number >= prev, "decoded options must be sorted")
+		prev = dec.options[i].number
+		i += 1
+	}
+
+	// Verify extended option values survived round-trip
+	if let .Some(o26) = dec.GetFirstOption(26) {
+		t.Equal(o26.value.Len(), 13)
+	} else {
+		t.Fail("missing option 26")
+	}
+	if let .Some(o31) = dec.GetFirstOption(31) {
+		t.Equal(o31.value.Len(), 268)
+	} else {
+		t.Fail("missing option 31")
+	}
+	if let .Some(o300) = dec.GetFirstOption(300) {
+		t.Equal(o300.value.Len(), 269)
+		t.Equal(o300.value[0], b'y')
+		t.Equal(o300.value[268], b'y')
+	} else {
+		t.Fail("missing option 300")
+	}
+	if let .Some(o2000) = dec.GetFirstOption(2000) {
+		t.Equal(o2000.value.Len(), 300)
+		t.Equal(o2000.value[299], b'z')
+	} else {
+		t.Fail("missing option 2000")
+	}
+
+	// Verify uint options
+	t.Assert(dec.GetContentFormat() == .Some(ContentFormat.JSON), "expected JSON Content-Format")
+	if let .Some(obs) = dec.GetFirstOption(OptionNum.OBSERVE) {
+		t.Equal(obs.value.Len(), 0)
+		match obs.AsUint() {
+			.Ok(v) => t.Equal(v, 0 as U64)
+			.Err(e) => t.Fail(e)
+		}
+	} else {
+		t.Fail("missing Observe option")
+	}
+	if let .Some(ma) = dec.GetFirstOption(OptionNum.MAX_AGE) {
+		match ma.AsUint() {
+			.Ok(v) => t.Equal(v, 60000 as U64)
+			.Err(e) => t.Fail(e)
+		}
+	} else {
+		t.Fail("missing Max-Age option")
+	}
+
+	// Verify RFC 7252 option classification flags
+	t.Assert(CoapOption.Empty(OptionNum.URI_PATH).IsCritical(), "Uri-Path (11) is critical")
+	t.Assert(CoapOption.Empty(OptionNum.URI_PATH).IsUnsafe(), "Uri-Path (11) is unsafe")
+	t.Assert(!CoapOption.Empty(OptionNum.ETAG).IsCritical(), "ETag (4) is elective")
+	t.Assert(!CoapOption.Empty(OptionNum.ETAG).IsUnsafe(), "ETag (4) is safe-to-forward")
+	t.Assert(CoapOption.Empty(OptionNum.SIZE1).IsNoCacheKey(), "Size1 (60) is NoCacheKey")
+}
+
+@Test
+fun TestUintAndOptionHelpers(t: ^testing.Test) {
+	t.Equal(EncodeUint(0 as U64).Len(), 0)
+	t.Equal(EncodeUint(1 as U64).Len(), 1)
+	t.Equal(EncodeUint(255 as U64).Len(), 1)
+	t.Equal(EncodeUint(256 as U64).Len(), 2)
+	t.Equal(EncodeUint(65535 as U64).Len(), 2)
+	t.Equal(EncodeUint(0x123456 as U64).Len(), 3)
+	t.Equal(EncodeUint(0x12345678 as U64).Len(), 4)
+
+	let vals: List[U64] = [0 as U64, 1 as U64, 127 as U64, 255 as U64, 256 as U64, 65535 as U64, 0x01020304 as U64, 0x0102030405060708 as U64]
+	var i: I64 = 0
+	for i < vals.Len() {
+		let enc = EncodeUint(vals[i])
+		match DecodeUint(enc) {
+			.Ok(v) => t.Equal(v, vals[i])
+			.Err(e) => t.Fail(e)
+		}
+		i += 1
+	}
+
+	// Reject >8 byte uint
+	if let .Ok(_) = DecodeUint(RepeatByte(1 as U8, 9)) {
+		t.Fail("expected error for 9-byte uint")
+	}
+
+	// Path & Query builders
+	var m = Message.New(.Confirmable, MsgCode.GET, 10 as U16)
+	m.SetUriPath("///a//b/c/")
+	t.Equal(m.GetUriPath(), "/a/b/c")
+	m.SetUriQuery("?k1=v1&k2=v2&&k3=v3")
+	let qs = m.GetUriQuery()
+	t.Equal(qs.Len(), 3)
+	t.Equal(qs[0], "k1=v1")
+	t.Equal(qs[1], "k2=v2")
+	t.Equal(qs[2], "k3=v3")
+
+	let ack = Message.NewAck(m)
+	t.Assert(ack.msgType == .Acknowledgement, "expected ACK")
+	t.Equal(ack.code.raw, MsgCode.EMPTY.raw)
+	t.Equal(ack.messageId, 10 as U16)
+}
+
+@Test
+fun TestBlock1AndBlock2Options(t: ^testing.Test) {
+	// Block 0, more=false, size=16 (szx=0) -> raw=0 -> 0 bytes
+	let b0 = match BlockOption.New(0 as U32, false, 16) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
+		}
+	}
+	t.Equal(b0.BlockSize(), 16)
+	let b0Bytes = match b0.Encode() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	t.Equal(b0Bytes.Len(), 0)
+	match BlockOption.Decode(b0Bytes) {
+		.Ok(d) => {
+			t.Equal(d.num, 0 as U32)
+			t.Equal(d.more, false)
+			t.Equal(d.szx, 0 as U8)
+		}
+		.Err(e) => t.Fail(e)
+	}
+
+	// Block 3, more=true, size=256 (szx=4) -> raw = (3 << 4) | 8 | 4 = 0x3C (1 byte)
+	let b1 = match BlockOption.New(3 as U32, true, 256) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
+		}
+	}
+	t.Equal(b1.BlockSize(), 256)
+	let b1Bytes = match b1.Encode() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	t.Equal(b1Bytes.Len(), 1)
+	t.Equal(b1Bytes[0], 0x3c as U8)
+
+	// Max 20-bit block num (1048575), more=true, size=1024 (szx=6) -> 3 bytes 0xFFFFFE
+	let bMax = match BlockOption.New(1048575 as U32, true, 1024) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e)
+			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
+		}
+	}
+	t.Equal(bMax.BlockSize(), 1024)
+	let bMaxBytes = match bMax.Encode() {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	t.Equal(bMaxBytes.Len(), 3)
+	t.Equal(bMaxBytes[0], 0xff as U8)
+	t.Equal(bMaxBytes[1], 0xff as U8)
+	t.Equal(bMaxBytes[2], 0xfe as U8)
+
+	// Round-trip Block1 & Block2 inside a full CoAP Message
+	var msg = Message.New(.Confirmable, MsgCode.PUT, 77 as U16)
+	if let .Err(e) = msg.SetBlock1(b1) {
+		t.Fail(e)
+	}
+	if let .Err(e) = msg.SetBlock2(bMax) {
+		t.Fail(e)
+	}
+	let wire = match Encode(msg) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e)
+			let empty: List[U8] = []
+			empty
+		}
+	}
+	let dec = match Decode(wire) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e)
+			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
+		}
+	}
+	match dec.GetBlock1() {
+		.Ok(.Some(got1)) => {
+			t.Equal(got1.num, 3 as U32)
+			t.Equal(got1.more, true)
+			t.Equal(got1.BlockSize(), 256)
+		}
+		_ => t.Fail("expected decoded Block1")
+	}
+	match dec.GetBlock2() {
+		.Ok(.Some(got2)) => {
+			t.Equal(got2.num, 1048575 as U32)
+			t.Equal(got2.more, true)
+			t.Equal(got2.BlockSize(), 1024)
+		}
+		_ => t.Fail("expected decoded Block2")
+	}
+
+	// Reject reserved SZX=7 and invalid block sizes / >3-byte block options
+	let szx7: List[U8] = [0x07 as U8]
+	if let .Ok(_) = BlockOption.Decode(szx7) {
+		t.Fail("expected reserved SZX=7 to be rejected")
+	}
+	if let .Ok(_) = BlockOption.Decode(RepeatByte(0x01 as U8, 4)) {
+		t.Fail("expected 4-byte block option to be rejected")
+	}
+	if let .Ok(_) = BlockOption.New(0 as U32, false, 100) {
+		t.Fail("expected non-power-of-two block size 100 to be rejected")
+	}
+	if let .Ok(_) = BlockOption.New(1048576 as U32, false, 64) {
+		t.Fail("expected 21-bit block number to be rejected")
+	}
+}
+
+@Test
+fun TestMalformedPacketsRejected(t: ^testing.Test) {
+	// 1. Shorter than 4 bytes
+	let empty: List[U8] = []
+	if let .Ok(_) = Decode(empty) {
+		t.Fail("empty packet must fail")
+	}
+	let short3: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8]
+	if let .Ok(_) = Decode(short3) {
+		t.Fail("3-byte packet must fail")
+	}
+
+	// 2. Wrong protocol version (ver=2 -> 0x80)
+	let badVer: List[U8] = [0x80 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8]
+	if let .Ok(_) = Decode(badVer) {
+		t.Fail("CoAP version 2 must fail")
+	}
+
+	// 3. Invalid TKL = 9 (0x49)
+	let badTkl: List[U8] = [0x49 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8, 5 as U8, 6 as U8, 7 as U8, 8 as U8, 9 as U8]
+	if let .Ok(_) = Decode(badTkl) {
+		t.Fail("TKL=9 must fail")
+	}
+
+	// 4. Truncated token (TKL=4 but only 2 token bytes)
+	let truncTok: List[U8] = [0x44 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xaa as U8, 0xbb as U8]
+	if let .Ok(_) = Decode(truncTok) {
+		t.Fail("truncated token must fail")
+	}
+
+	// 5. Empty message (0.00) with trailing byte or token
+	let badEmpty: List[U8] = [0x40 as U8, 0x00 as U8, 0x00 as U8, 0x01 as U8, 0x00 as U8]
+	if let .Ok(_) = Decode(badEmpty) {
+		t.Fail("5-byte Empty message must fail")
+	}
+
+	// 6. Payload marker 0xFF with zero-length payload
+	let emptyPayloadMarker: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xff as U8]
+	if let .Ok(_) = Decode(emptyPayloadMarker) {
+		t.Fail("0xFF with no payload must fail")
+	}
+
+	// 7. Reserved option nibble 15 in delta (0xF0) or length (0x0F)
+	let badDeltaNib: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xf0 as U8]
+	if let .Ok(_) = Decode(badDeltaNib) {
+		t.Fail("delta nibble 15 must fail")
+	}
+	let badLenNib: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0x1f as U8]
+	if let .Ok(_) = Decode(badLenNib) {
+		t.Fail("length nibble 15 must fail")
+	}
+
+	// 8. Truncated extended option delta/length (nibble 13 & 14)
+	let truncExt13: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xd0 as U8]
+	if let .Ok(_) = Decode(truncExt13) {
+		t.Fail("truncated 8-bit extended delta must fail")
+	}
+	let truncExt14: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0x0e as U8, 0x01 as U8]
+	if let .Ok(_) = Decode(truncExt14) {
+		t.Fail("truncated 16-bit extended length must fail")
+	}
+
+	// 9. Option value truncated past end of packet
+	let truncOptVal: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xb5 as U8, b'a', b'b']
+	if let .Ok(_) = Decode(truncOptVal) {
+		t.Fail("truncated option value must fail")
+	}
+
+	// 10. Encode validation errors
+	var badTokMsg = Message.New(.Confirmable, MsgCode.GET, 1 as U16)
+	badTokMsg.token = RepeatByte(1 as U8, 9)
+	if let .Ok(_) = Encode(badTokMsg) {
+		t.Fail("encoding >8-byte token must fail")
+	}
+
+	var badEmptyMsg = Message.New(.Confirmable, MsgCode.EMPTY, 1 as U16)
+	badEmptyMsg.SetPayloadString("nope")
+	if let .Ok(_) = Encode(badEmptyMsg) {
+		t.Fail("encoding Empty message with payload must fail")
+	}
+
+	var badNegOpt = Message.New(.Confirmable, MsgCode.GET, 1 as U16)
+	badNegOpt.AddOption(CoapOption.Empty(-1))
+	if let .Ok(_) = Encode(badNegOpt) {
+		t.Fail("encoding negative option number must fail")
+	}
+}
+
+@When(BuildTarget.HAS_NET)
+fun HandleTestCoapRequest(req: Message) -> ?Message {
+	let path = req.GetUriPath()
+	if req.code == MsgCode.GET && path == "/sensors/temp" {
+		return .Some(Message.BuildTextResponse(req, MsgCode.CONTENT, "23.5C"))
+	}
+	if req.code == MsgCode.POST && path == "/actuators/led" {
+		let reply = "led=" + req.PayloadString()
+		return .Some(Message.BuildTextResponse(req, MsgCode.CREATED, reply))
+	}
+	if req.code == MsgCode.PUT && path == "/config/rate" {
+		let reply = "rate=" + req.PayloadString()
+		return .Some(Message.BuildTextResponse(req, MsgCode.CHANGED, reply))
+	}
+	if req.code == MsgCode.DELETE && path == "/items/42" {
+		return .Some(Message.BuildResponse(req, MsgCode.DELETED, BytesOf("")))
+	}
+	.Some(Message.BuildTextResponse(req, MsgCode.NOT_FOUND, "not found: " + path))
+}
+
+@When(BuildTarget.HAS_NET)
+@Test
+fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
+	var server = match CoapServer.Bind("127.0.0.1", 0) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("server bind failed: " + e)
+			return
+		}
+	}
+	let port = server.Port()
+	t.Assert(port > 0, "ephemeral server port must be > 0")
+
+	let srvTask = spawn {
+
+		var i: I64 = 0
+		for i < 6 {
+			_ = server.ServeOne(HandleTestCoapRequest)
+			i += 1
+		}
+		server.Close()
+		0
+	}
+
+	var client = match CoapClient.Dial("127.0.0.1", port) {
+
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("client dial failed: " + e)
+			return
+		}
+	}
+
+	defer {
+		client.Close()
+	}
+
+	// 1. GET /sensors/temp -> 2.05 Content "23.5C"
+	match client.Get("/sensors/temp") {
+		.Ok(resp) => {
+			t.Assert(resp.msgType == .Acknowledgement, "expected ACK")
+			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
+			t.Equal(resp.PayloadString(), "23.5C")
+			t.Assert(resp.GetContentFormat() == .Some(ContentFormat.TEXT_PLAIN), "expected TEXT_PLAIN")
+		}
+		.Err(e) => t.Fail("GET failed: " + e)
+	}
+
+	// 2. POST /actuators/led -> 2.01 Created "led=on"
+	match client.Post("/actuators/led", ContentFormat.TEXT_PLAIN, BytesOf("on")) {
+		.Ok(resp) => {
+			t.Equal(resp.code.raw, MsgCode.CREATED.raw)
+			t.Equal(resp.PayloadString(), "led=on")
+		}
+		.Err(e) => t.Fail("POST failed: " + e)
+	}
+
+	// 3. PUT /config/rate -> 2.04 Changed "rate=100ms"
+	match client.Put("/config/rate", ContentFormat.TEXT_PLAIN, BytesOf("100ms")) {
+		.Ok(resp) => {
+			t.Equal(resp.code.raw, MsgCode.CHANGED.raw)
+			t.Equal(resp.PayloadString(), "rate=100ms")
+		}
+		.Err(e) => t.Fail("PUT failed: " + e)
+	}
+
+	// 4. DELETE /items/42 -> 2.02 Deleted
+	match client.Delete("/items/42") {
+		.Ok(resp) => {
+			t.Equal(resp.code.raw, MsgCode.DELETED.raw)
+			t.Equal(resp.payload.Len(), 0)
+		}
+		.Err(e) => t.Fail("DELETE failed: " + e)
+	}
+
+	// 5. GET /unknown -> 4.04 Not Found
+	match client.Get("/unknown") {
+		.Ok(resp) => {
+			t.Equal(resp.code.raw, MsgCode.NOT_FOUND.raw)
+			t.Equal(resp.PayloadString(), "not found: /unknown")
+		}
+		.Err(e) => t.Fail("GET /unknown failed: " + e)
+	}
+
+	// 6. NON request -> NON response
+	let nonReq = Message.NewRequest(.NonConfirmable, MsgCode.GET, client.NextMessageId(), client.NextToken(), "/sensors/temp")
+	match client.Send(nonReq) {
+		.Ok(resp) => {
+			t.Assert(resp.msgType == .NonConfirmable, "expected NON response to NON request")
+			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
+			t.Equal(resp.PayloadString(), "23.5C")
+		}
+		.Err(e) => t.Fail("NON GET failed: " + e)
+	}
+
+	_ = srvTask.Join()
+}
