@@ -3,6 +3,8 @@
 //! This core module has zero OS or networking dependencies and works on all Lin targets
 //! including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
 
+import bytes as byteutil
+
 /// CoAP protocol version (RFC 7252 §3).
 pub const VERSION: U8 = 1 as U8
 
@@ -289,34 +291,12 @@ def ContentFormat {
 
 /// Converts a `String` into a fresh `List[U8]` byte buffer.
 pub fun StringToBytes(s: String) -> List[U8] {
-	let out: List[U8] = []
-	var i: I64 = 0
-	for i < s.Len() {
-		out.Push(s.ByteAt(i))
-		i += 1
-	}
-	out
+	byteutil.FromStringBytes(s)
 }
 
 /// Converts a `List[U8]` byte buffer into a `String`.
 pub fun BytesToString(bytes: List[U8]) -> String {
-	let sb = StringBuilder.New()
-	var i: I64 = 0
-	for i < bytes.Len() {
-		sb.AppendByte(bytes[i])
-		i += 1
-	}
-	sb.Build()
-}
-
-fun CloneBytes(src: List[U8]) -> List[U8] {
-	let out: List[U8] = []
-	var i: I64 = 0
-	for i < src.Len() {
-		out.Push(src[i])
-		i += 1
-	}
-	out
+	byteutil.ToStringBytes(bytes)
 }
 
 /// Encodes an unsigned integer using RFC 7252 §3.2 variable-length big-endian representation (`0` -> empty).
@@ -360,7 +340,7 @@ pub struct CoapOption {
 def CoapOption {
 	/// Creates an option with raw byte `value`.
 	pub fun Bytes(number: I64, value: List[U8]) -> CoapOption {
-		CoapOption{ number: number; value: CloneBytes(value) }
+		CoapOption{ number: number; value: byteutil.CloneBytes(value) }
 	}
 
 	/// Creates an option with UTF-8 string `value`.
@@ -514,7 +494,7 @@ def Message {
 
 	pub fun NewRequest(msgType: MsgType, code: MsgCode, messageId: U16, token: List[U8], uriPath: String) -> Message {
 		var msg = Message.New(msgType, code, messageId)
-		msg.token = CloneBytes(token)
+		msg.token = byteutil.CloneBytes(token)
 		if uriPath != "" && uriPath != "/" {
 			msg.SetUriPath(uriPath)
 		}
@@ -541,8 +521,8 @@ def Message {
 			_ => .NonConfirmable
 		}
 		var resp = Message.New(respType, code, req.messageId)
-		resp.token = CloneBytes(req.token)
-		resp.payload = CloneBytes(payload)
+		resp.token = byteutil.CloneBytes(req.token)
+		resp.payload = byteutil.CloneBytes(payload)
 		resp
 	}
 
@@ -614,7 +594,7 @@ def Message {
 	/// Replaces the message payload bytes.
 
 	pub fun SetPayload(var self, payload: List[U8]) {
-		self.payload = CloneBytes(payload)
+		self.payload = byteutil.CloneBytes(payload)
 	}
 
 	/// Replaces the message payload with UTF-8 string bytes.
@@ -889,7 +869,6 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 	}
 
 	let msgType = match MsgType.FromU8((b0 >> 4 & 0x03) as U8) {
-
 		.Some(t) => t
 		.None => return .Err("coap: invalid message type")
 	}
@@ -970,11 +949,5 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 
 /// Returns `true` if two byte slices have identical length and contents.
 pub fun BytesEqual(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
-	var i: I64 = 0
-	for i < a.Len() {
-		if a[i] != b[i] { return false }
-		i += 1
-	}
-	true
+	byteutil.EqualBytes(a, b)
 }

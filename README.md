@@ -4,7 +4,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ## Features
 
-- **Zero dependencies & 100% `[pure]`**: Core binary codec (`src/coap.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
+- **Zero third-party dependencies & 100% `[pure]`**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies and zero FFI (`std.ffi` / `@Extern` / `@Link`); raw byte/string conversion, cloning, and equality helpers delegate to the published pure-Lin `lin-community/bytes` 0.2.0 package. Core binary codec (`src/coap.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
 - **Full RFC 7252 Message Codec**:
   - Message Types (`CON`, `NON`, `ACK`, `RST`) and Message Codes (`Empty`, `GET`, `POST`, `PUT`, `DELETE`, `2.01`..`2.05`, `4.00`..`4.15`, `5.00`..`5.05`) with `CodeClass()`, `CodeDetail()`, `CodeString()`, `Name()`, and `ToString()`.
   - RFC 7252 §3.1 4-bit, 8-bit (`+13`), and 16-bit (`+269`) extended option delta and length encoding/decoding with stable canonical sorting of options and RFC 7252 §3.2 variable-length unsigned integer helpers.

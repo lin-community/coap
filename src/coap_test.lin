@@ -1,5 +1,6 @@
 @file:When(BuildTarget.IS_TEST)
 
+import bytes as byteutil
 import std.testing
 
 fun BytesOf(s: String) -> List[U8] {
@@ -90,7 +91,6 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	t.Assert(BytesEqual(reqWire, expectedReq), "CON GET /temperature wire bytes mismatch")
 
 	let decReq = match Decode(reqWire) {
-
 		.Ok(m) => m
 		.Err(e) => {
 			t.Fail(e)
@@ -120,7 +120,6 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	t.Assert(BytesEqual(respWire, expectedResp), "ACK 2.05 wire bytes mismatch")
 
 	let decResp = match Decode(respWire) {
-
 		.Ok(m) => m
 		.Err(e) => {
 			t.Fail(e)
@@ -183,7 +182,6 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	msg.SetPayloadString("{\"ok\":true}")
 
 	let wire = match Encode(msg) {
-
 		.Ok(w) => w
 		.Err(e) => {
 			t.Fail("encode failed: " + e)
@@ -193,7 +191,6 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	}
 
 	let dec = match Decode(wire) {
-
 		.Ok(m) => m
 		.Err(e) => {
 			t.Fail("decode failed: " + e)
@@ -534,6 +531,59 @@ fun TestMalformedPacketsRejected(t: ^testing.Test) {
 	}
 }
 
+@Test
+fun TestByteHelpersRawBytesParityAndCloneIndependence(t: ^testing.Test) {
+	// Public StringToBytes/BytesToString round-trip all 0x00..0xFF bytes and match bytes 0.2.0.
+	let raw: List[U8] = []
+	var i: I64 = 0
+	for i < 256 {
+		raw.Push(i as U8)
+		i += 1
+	}
+	let text = BytesToString(raw)
+	t.Equal(text.Len(), 256)
+	t.Assert(BytesEqual(StringToBytes(text), raw), "StringToBytes(BytesToString(all)) must equal input")
+	t.Assert(byteutil.EqualBytes(BytesOf(text), raw), "BytesToString must agree with bytes.ToStringBytes")
+	t.Assert(byteutil.EqualBytes(StringToBytes(text), byteutil.FromStringBytes(text)), "StringToBytes must agree with bytes.FromStringBytes")
+
+	// Empty buffers and BytesEqual boundary semantics match bytes.EqualBytes.
+	let empty: List[U8] = []
+	t.Equal(BytesToString(empty), "")
+	t.Equal(StringToBytes("").Len(), 0)
+	t.Assert(BytesEqual(empty, empty), "empty buffers equal")
+	let abc = BytesOf("abc")
+	t.Assert(BytesEqual(abc, byteutil.FromStringBytes("abc")), "identical buffers equal")
+	t.Assert(!BytesEqual(abc, BytesOf("abd")), "different content unequal")
+	t.Assert(!BytesEqual(abc, BytesOf("ab")), "shorter buffer unequal")
+	t.Assert(!BytesEqual(BytesOf("ab"), abc), "longer buffer unequal")
+
+	// Constructors/setters keep defensive copies after migration to bytes.CloneBytes.
+	let optSrc = BytesOf("abc")
+	let opt = CoapOption.Bytes(OptionNum.URI_PATH, optSrc)
+	let tokSrc: List[U8] = [1 as U8, 2 as U8]
+	let req = Message.NewRequest(.Confirmable, MsgCode.GET, 1 as U16, tokSrc, "/x")
+	let respSrcToken = BytesOf("tk")
+	let respSrcPayload = BytesOf("body")
+	var base = Message.New(.Confirmable, MsgCode.GET, 2 as U16)
+	base.token = respSrcToken
+	let resp = Message.BuildResponse(base, MsgCode.CONTENT, respSrcPayload)
+	let payloadSrc = BytesOf("abc")
+	var msg = Message.New(.Confirmable, MsgCode.POST, 3 as U16)
+	msg.SetPayload(payloadSrc)
+
+	optSrc[0] = b'z'
+	tokSrc[0] = 9 as U8
+	respSrcToken[0] = b'Z'
+	respSrcPayload[0] = b'Z'
+	payloadSrc[1] = b'z'
+
+	t.Equal(opt.AsString(), "abc")
+	t.Equal(req.token[0], 1 as U8)
+	t.Equal(BytesToString(resp.token), "tk")
+	t.Equal(BytesToString(resp.payload), "body")
+	t.Equal(msg.PayloadString(), "abc")
+}
+
 @When(BuildTarget.HAS_NET)
 fun HandleTestCoapRequest(req: Message) -> ?Message {
 	let path = req.GetUriPath()
@@ -568,18 +618,15 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 	t.Assert(port > 0, "ephemeral server port must be > 0")
 
 	let srvTask = spawn {
-
 		var i: I64 = 0
 		for i < 6 {
 			_ = server.ServeOne(HandleTestCoapRequest)
 			i += 1
 		}
-		server.Close()
 		0
 	}
 
 	var client = match CoapClient.Dial("127.0.0.1", port) {
-
 		.Ok(c) => c
 		.Err(e) => {
 			t.Fail("client dial failed: " + e)
@@ -650,4 +697,5 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 	}
 
 	_ = srvTask.Join()
+	server.Close()
 }

@@ -8,3 +8,4 @@ description_zh = "纯 Lin 实现的 RFC 7252 CoAP 物联网协议二进制编解
 license = "Apache-2.0"
 
 [dependencies]
+"lin-community/bytes" = "0.2.0"
