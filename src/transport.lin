@@ -15,11 +15,27 @@ pub struct CoapClient {
 	nextMsgId: U16
 	nextToken: U64
 	pub maxPacketSize: I64
+	config: TransmissionConfig
+}
+
+fun CoapIsLoopbackHost(host: String) -> Bool {
+	host == "localhost" || host.StartsWith("127.")
+}
+
+fun CoapSourceMatchesTarget(pktHost: String, pktPort: I64, targetHost: String, targetPort: I64) -> Bool {
+	if pktPort != targetPort { return false }
+	if pktHost == targetHost { return true }
+	CoapIsLoopbackHost(pktHost) && CoapIsLoopbackHost(targetHost)
 }
 
 def CoapClient {
-	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port`.
+	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with RFC 7252 defaults.
 	pub fun Dial(host: String, port: I64) -> CoapClient ! String {
+		CoapClient.DialWithConfig(host, port, TransmissionConfig.Default())
+	}
+
+	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with custom CON retransmission parameters.
+	pub fun DialWithConfig(host: String, port: I64, config: TransmissionConfig) -> CoapClient ! String {
 		if port <= 0 || port > 65535 {
 			return .Err("coap: invalid port: " + I64ToString(port))
 		}
@@ -32,6 +48,7 @@ def CoapClient {
 			nextMsgId: 1 as U16
 			nextToken: 1 as U64
 			maxPacketSize: DEFAULT_MAX_PACKET_SIZE
+			config: config
 		})
 	}
 
@@ -70,12 +87,44 @@ def CoapClient {
 	///
 	/// Supports both piggybacked responses (`ACK` with response code) and separate responses
 	/// (empty `ACK` followed by a `CON`/`NON` response carrying the matching token).
+	/// Datagrams whose source IPv4 address/port do not match the dialed target are ignored.
+	/// Confirmable requests retransmit with exponential backoff per `TransmissionConfig`.
 
 	pub fun Send(var self, msg: Message) -> Message ! String {
+		let isConfirmable = msg.msgType == .Confirmable
+		var tracker = RetransmitTracker.WithInitialTimeout(self.config, self.config.MinInitialTimeoutMs())
 		try self.SendNoWait(msg)
+		if isConfirmable {
+			tracker.RecordSend()
+			self.sock.SetReadTimeoutMs(tracker.CurrentTimeoutMs())
+		} else {
+			self.sock.SetReadTimeoutMs(0)
+		}
+		defer {
+			self.sock.SetReadTimeoutMs(0)
+		}
 		let cap = if self.maxPacketSize > 0 { self.maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
+		var acknowledgedSeparately = false
 		for {
-			let pkt = try self.sock.RecvFrom(cap)
+			let recvResult = self.sock.RecvFrom(cap)
+			let pkt = match recvResult {
+				.Ok(p) => p
+				.Err(e) => {
+					if !isConfirmable || acknowledgedSeparately { return .Err(e) }
+					// Receive timeout: retransmit the identical CON message while backoff permits.
+					if tracker.OnTimeout() {
+						try self.SendNoWait(msg)
+						tracker.RecordSend()
+						self.sock.SetReadTimeoutMs(tracker.CurrentTimeoutMs())
+						continue
+					}
+					return .Err("coap: retransmission limit exceeded: " + e)
+				}
+			}
+			// Ignore datagrams from any source other than the dialed server.
+			if !CoapSourceMatchesTarget(pkt.host, pkt.port, self.host, self.port) {
+				continue
+			}
 			let decoded = match Decode(StringToBytes(pkt.data)) {
 				.Ok(m) => m
 				.Err(_) => continue
@@ -87,6 +136,10 @@ def CoapClient {
 			// Empty ACK to a confirmable request signals a separate response is forthcoming; keep waiting.
 			if decoded.msgType == .Acknowledgement && decoded.code.IsEmpty() && decoded.messageId == msg.messageId {
 				if msg.code.IsEmpty() { return .Ok(decoded) }
+				if isConfirmable {
+					acknowledgedSeparately = true
+					self.sock.SetReadTimeoutMs(0)
+				}
 				continue
 			}
 			// Match response by token (and Message ID if piggybacked ACK).
