@@ -333,7 +333,7 @@ def CoapServer {
 			match self.ServeOne(handler) {
 				.Ok(_) => {}
 				.Err(e) => {
-					if e.StartsWith("udp ") { return .Err(e) }
+					if e.StartsWith("udp ") || e.StartsWith("net: ") { return .Err(e) }
 				}
 			}
 		}

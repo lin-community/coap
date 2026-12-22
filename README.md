@@ -17,7 +17,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.1.3"
+"lin-community/coap" = "0.1.4"
 ```
 
 ```bash
