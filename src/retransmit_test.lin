@@ -43,7 +43,7 @@ fun TestRetransmitTrackerExponentialBackoff(t: ^testing.Test) {
 @Test
 fun TestRetransmitTrackerRandomInitialRange(t: ^testing.Test) {
 	let cfg = TransmissionConfig.Default()
-	var rng = rand.Rng.Seed(42)
+	var rng = rand.Rng.FromSeed(42u64)
 	var i = 0
 	for i < 32 {
 		let tr = RetransmitTracker.NewRandom(cfg, var rng)

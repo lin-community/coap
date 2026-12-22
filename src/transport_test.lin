@@ -2,6 +2,7 @@
 
 import std.net
 import std.testing
+import std.time
 
 fun CoapTransportTestBytes(s: String) -> List[U8] {
 	StringToBytes(s)
@@ -9,20 +10,20 @@ fun CoapTransportTestBytes(s: String) -> List[U8] {
 
 @Test
 fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
-	var serverSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	var serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.message)
 			return
 		}
 	}
-	serverSock.SetReadTimeoutMs(1000)
-	let serverPort = serverSock.Port()
+	serverSock.SetReadTimeout(time.Duration.FromMillis(1000))
+	let serverPort = serverSock.Port() as I64
 
-	var spoofSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	var spoofSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("spoof bind failed: " + e)
+			t.Fail("spoof bind failed: " + e.message)
 			return
 		}
 	}
@@ -60,24 +61,26 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 			return
 		}
 	}
-	match spoofSock.SendTo(BytesToString(forgedWire), "127.0.0.1", client.LocalPort()) {
+	match spoofSock.SendTo(forgedWire.AsSlice(), net.SocketAddr.New(net.IpAddr.LocalhostV4(), client.LocalPort() as U16)) {
 		.Ok(_) => {}
 		.Err(e) => {
-			t.Fail("send forged response failed: " + e)
+			t.Fail("send forged response failed: " + e.message)
 			return
 		}
 	}
 
 	let srvTask = spawn {
+		var sock = serverSock
 		var handled = false
-		match serverSock.RecvFrom(4096) {
-			.Ok(pkt) => {
-				match Decode(StringToBytes(pkt.data)) {
+		let rx: List[U8] = []
+		match sock.RecvFrom(rx, 4096) {
+			.Ok(meta) => {
+				match Decode(rx) {
 					.Ok(reqMsg) => {
 						let resp = Message.BuildTextResponse(reqMsg, MsgCode.CONTENT, "real")
 						match Encode(resp) {
 							.Ok(wire) => {
-								match serverSock.SendTo(BytesToString(wire), pkt.host, pkt.port) {
+								match sock.SendTo(wire.AsSlice(), meta.from) {
 									.Ok(_) => {
 										handled = true
 									}
@@ -111,15 +114,15 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 
 @Test
 fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
-	var serverSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	var serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.message)
 			return
 		}
 	}
-	serverSock.SetReadTimeoutMs(400)
-	let serverPort = serverSock.Port()
+	serverSock.SetReadTimeout(time.Duration.FromMillis(400))
+	let serverPort = serverSock.Port() as I64
 
 	let cfg = TransmissionConfig{
 		ackTimeoutMs: 30
@@ -140,21 +143,24 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 	}
 
 	let srvTask = spawn {
+		var sock = serverSock
 		var received: I64 = 0
 		var replied = false
 		var i: I64 = 0
+		let rx: List[U8] = []
 		for i < 3 {
 			if !replied {
-				match serverSock.RecvFrom(4096) {
-					.Ok(pkt) => {
+				rx.Clear()
+				match sock.RecvFrom(rx, 4096) {
+					.Ok(meta) => {
 						received += 1
 						if received == 2 {
-							match Decode(StringToBytes(pkt.data)) {
+							match Decode(rx) {
 								.Ok(reqMsg) => {
 									let resp = Message.BuildTextResponse(reqMsg, MsgCode.CONTENT, "after-retry")
 									match Encode(resp) {
 										.Ok(wire) => {
-											match serverSock.SendTo(BytesToString(wire), pkt.host, pkt.port) {
+											match sock.SendTo(wire.AsSlice(), meta.from) {
 												.Ok(_) => {
 													replied = true
 												}

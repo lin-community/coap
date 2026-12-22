@@ -5,6 +5,7 @@
 @file:When(BuildTarget.HAS_NET)
 
 import std.net
+import std.time
 
 pub const DEFAULT_MAX_PACKET_SIZE: I64 = 4096
 
@@ -12,6 +13,7 @@ pub struct CoapClient {
 	sock: net.UdpSocket
 	pub host: String
 	pub port: I64
+	remoteAddr: net.SocketAddr
 	nextMsgId: U16
 	nextToken: U64
 	pub maxPacketSize: I64
@@ -19,7 +21,7 @@ pub struct CoapClient {
 }
 
 fun CoapIsLoopbackHost(host: String) -> Bool {
-	host == "localhost" || host.StartsWith("127.")
+	host == "localhost" || host.StartsWith("127.") || host == "::1"
 }
 
 fun CoapSourceMatchesTarget(pktHost: String, pktPort: I64, targetHost: String, targetPort: I64) -> Bool {
@@ -39,12 +41,22 @@ def CoapClient {
 		if port <= 0 || port > 65535 {
 			return .Err("coap: invalid port: " + I64ToString(port))
 		}
-		let ip = try net.ResolveHost(host)
-		let sock = try net.UdpSocket.Bind("0.0.0.0", 0)
+		let ips = match net.Resolve(host) {
+			.Ok(list) => list
+			.Err(e) => return .Err(e.message)
+		}
+		if ips.Len() == 0 { return .Err("coap: failed to resolve host: " + host) }
+		let targetIp = ips[0]
+		let bindIp = if targetIp.IsV6() { net.IpAddr.UnspecifiedV6() } else { net.IpAddr.UnspecifiedV4() }
+		let sock = match net.UdpSocket.Bind(net.SocketAddr.New(bindIp, 0u16)) {
+			.Ok(s) => s
+			.Err(e) => return .Err(e.message)
+		}
 		.Ok(CoapClient{
 			sock: sock
-			host: ip
+			host: targetIp.ToString()
 			port: port
+			remoteAddr: net.SocketAddr.New(targetIp, port as U16)
 			nextMsgId: 1 as U16
 			nextToken: 1 as U64
 			maxPacketSize: DEFAULT_MAX_PACKET_SIZE
@@ -55,7 +67,7 @@ def CoapClient {
 	/// Returns the locally bound ephemeral UDP port.
 
 	pub fun LocalPort(self) -> I64 {
-		self.sock.Port()
+		self.sock.Port() as I64
 	}
 
 	/// Allocates the next monotonically increasing 16-bit CoAP Message ID.
@@ -79,8 +91,11 @@ def CoapClient {
 
 	pub fun SendNoWait(self, msg: Message) -> Unit ! String {
 		let wire = try Encode(msg)
-		_ = try self.sock.SendTo(BytesToString(wire), self.host, self.port)
-		.Ok(.())
+		var sock = self.sock
+		match sock.SendTo(wire.AsSlice(), self.remoteAddr) {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(e.message)
+		}
 	}
 
 	/// Sends `msg` and waits for the matching CoAP response (matching token or Message ID).
@@ -96,36 +111,38 @@ def CoapClient {
 		try self.SendNoWait(msg)
 		if isConfirmable {
 			tracker.RecordSend()
-			self.sock.SetReadTimeoutMs(tracker.CurrentTimeoutMs())
+			self.sock.SetReadTimeout(time.Duration.FromMillis(tracker.CurrentTimeoutMs()))
 		} else {
-			self.sock.SetReadTimeoutMs(0)
+			self.sock.SetReadTimeout(time.Duration.Zero())
 		}
 		defer {
-			self.sock.SetReadTimeoutMs(0)
+			self.sock.SetReadTimeout(time.Duration.Zero())
 		}
 		let cap = if self.maxPacketSize > 0 { self.maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
 		var acknowledgedSeparately = false
+		let rx: List[U8] = []
 		for {
-			let recvResult = self.sock.RecvFrom(cap)
-			let pkt = match recvResult {
-				.Ok(p) => p
+			rx.Clear()
+			let recvResult = self.sock.RecvFrom(rx, cap)
+			let meta = match recvResult {
+				.Ok(m) => m
 				.Err(e) => {
-					if !isConfirmable || acknowledgedSeparately { return .Err(e) }
+					if !isConfirmable || acknowledgedSeparately { return .Err(e.message) }
 					// Receive timeout: retransmit the identical CON message while backoff permits.
 					if tracker.OnTimeout() {
 						try self.SendNoWait(msg)
 						tracker.RecordSend()
-						self.sock.SetReadTimeoutMs(tracker.CurrentTimeoutMs())
+						self.sock.SetReadTimeout(time.Duration.FromMillis(tracker.CurrentTimeoutMs()))
 						continue
 					}
-					return .Err("coap: retransmission limit exceeded: " + e)
+					return .Err("coap: retransmission limit exceeded: " + e.message)
 				}
 			}
 			// Ignore datagrams from any source other than the dialed server.
-			if !CoapSourceMatchesTarget(pkt.host, pkt.port, self.host, self.port) {
+			if !CoapSourceMatchesTarget(meta.from.ip.ToString(), meta.from.port as I64, self.host, self.port) {
 				continue
 			}
-			let decoded = match Decode(StringToBytes(pkt.data)) {
+			let decoded = match Decode(rx) {
 				.Ok(m) => m
 				.Err(_) => continue
 			}
@@ -138,7 +155,7 @@ def CoapClient {
 				if msg.code.IsEmpty() { return .Ok(decoded) }
 				if isConfirmable {
 					acknowledgedSeparately = true
-					self.sock.SetReadTimeoutMs(0)
+					self.sock.SetReadTimeout(time.Duration.Zero())
 				}
 				continue
 			}
@@ -210,16 +227,33 @@ pub struct CoapServer {
 def CoapServer {
 	/// Lightweight UDP CoAP server backed by `std.net.UdpSocket`.
 
-	/// Binds a CoAP UDP server on IPv4 `host:port` (pass `0` for an ephemeral port).
+	/// Binds a CoAP UDP server on `host:port` (pass `0` for an ephemeral port).
 	pub fun Bind(host: String, port: I64) -> CoapServer ! String {
-		let sock = try net.UdpSocket.Bind(host, port)
+		if port < 0 || port > 65535 {
+			return .Err("coap: invalid port: " + I64ToString(port))
+		}
+		let bindIp = match net.IpAddr.Parse(host) {
+			.Some(ip) => ip
+			.None => {
+				let ips = match net.Resolve(host) {
+					.Ok(list) => list
+					.Err(e) => return .Err(e.message)
+				}
+				if ips.Len() == 0 { return .Err("coap: failed to resolve host: " + host) }
+				ips[0]
+			}
+		}
+		let sock = match net.UdpSocket.Bind(net.SocketAddr.New(bindIp, port as U16)) {
+			.Ok(s) => s
+			.Err(e) => return .Err(e.message)
+		}
 		.Ok(CoapServer{ sock: sock; maxPacketSize: DEFAULT_MAX_PACKET_SIZE })
 	}
 
 	/// Returns the bound local UDP port.
 
 	pub fun Port(self) -> I64 {
-		self.sock.Port()
+		self.sock.Port() as I64
 	}
 
 	/// Receives and handles a single CoAP UDP datagram using `handler`.
@@ -228,8 +262,12 @@ def CoapServer {
 
 	pub fun ServeOne(self, handler: (Message) -> ?Message) -> Unit ! String {
 		let cap = if self.maxPacketSize > 0 { self.maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
-		let pkt = try self.sock.RecvFrom(cap)
-		let raw = StringToBytes(pkt.data)
+		var sock = self.sock
+		let raw: List[U8] = []
+		let meta = match sock.RecvFrom(raw, cap) {
+			.Ok(m) => m
+			.Err(e) => return .Err(e.message)
+		}
 		let req = match Decode(raw) {
 			.Ok(m) => m
 			.Err(e) => {
@@ -240,7 +278,7 @@ def CoapServer {
 						let mid = (raw[2] as I64 << 8 | raw[3] as I64) as U16
 						let rst = Message.New(.Reset, MsgCode.EMPTY, mid)
 						if let .Ok(rstWire) = Encode(rst) {
-							_ = self.sock.SendTo(BytesToString(rstWire), pkt.host, pkt.port)
+							_ = sock.SendTo(rstWire.AsSlice(), meta.from)
 						}
 					}
 				}
@@ -249,7 +287,10 @@ def CoapServer {
 		}
 		if let .Some(resp) = handler(req) {
 			let wire = try Encode(resp)
-			_ = try self.sock.SendTo(BytesToString(wire), pkt.host, pkt.port)
+			match sock.SendTo(wire.AsSlice(), meta.from) {
+				.Ok(_) => {}
+				.Err(e) => return .Err(e.message)
+			}
 		}
 		.Ok(.())
 	}
@@ -261,7 +302,7 @@ def CoapServer {
 			match self.ServeOne(handler) {
 				.Ok(_) => {}
 				.Err(e) => {
-					if e.StartsWith("udp ") { return .Err(e) }
+					if e.StartsWith("udp ") || e.StartsWith("net: ") { return .Err(e) }
 				}
 			}
 		}
