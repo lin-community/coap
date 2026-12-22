@@ -74,7 +74,7 @@ def RetransmitTracker {
 	pub fun NewRandom(config: TransmissionConfig, var rng: rand.Rng) -> RetransmitTracker {
 		let lo = config.MinInitialTimeoutMs()
 		let hi = config.MaxInitialTimeoutMs()
-		let initMs = if hi > lo { rng.Range(lo, hi + 1) } else { lo }
+		let initMs = if hi > lo { rng.NextRange(lo, hi + 1) } else { lo }
 		RetransmitTracker.WithInitialTimeout(config, initMs)
 	}
 

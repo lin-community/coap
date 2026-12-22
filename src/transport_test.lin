@@ -2,27 +2,39 @@
 
 import std.net
 import std.testing
+import std.time
 
-fun CoapTransportTestBytes(s: String) -> List[U8] {
-	StringToBytes(s)
+fun TransportHandle(req: Message) -> ?Message {
+	if req.code == MsgCode.GET && req.GetUriPath() == "/sensors/temp" {
+		return .Some(Message.BuildTextResponse(req, MsgCode.CONTENT, "23.5C"))
+	}
+	.Some(Message.BuildTextResponse(req, MsgCode.NOT_FOUND, "not found"))
 }
 
 @Test
 fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
-	var serverSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	let serverAddr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)
+	var serverSock = match net.UdpSocket.Bind(serverAddr) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.ToString())
 			return
 		}
 	}
-	serverSock.SetReadTimeoutMs(1000)
-	let serverPort = serverSock.Port()
+	serverSock.SetReadTimeout(time.Duration.FromMillis(1000))
+	let boundAddr = match serverSock.LocalAddr() {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("server local addr failed: " + e.ToString())
+			return
+		}
+	}
+	let serverPort = boundAddr.port as I64
 
-	var spoofSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	var spoofSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("spoof bind failed: " + e)
+			t.Fail("spoof bind failed: " + e.ToString())
 			return
 		}
 	}
@@ -60,24 +72,27 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 			return
 		}
 	}
-	match spoofSock.SendTo(BytesToString(forgedWire), "127.0.0.1", client.LocalPort()) {
+	let clientAddr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), client.LocalPort() as U16)
+	match spoofSock.SendTo(forgedWire.AsSlice(), clientAddr) {
 		.Ok(_) => {}
 		.Err(e) => {
-			t.Fail("send forged response failed: " + e)
+			t.Fail("send forged response failed: " + e.ToString())
 			return
 		}
 	}
 
 	let srvTask = spawn {
+		var srvSock = serverSock
 		var handled = false
-		match serverSock.RecvFrom(4096) {
-			.Ok(pkt) => {
-				match Decode(StringToBytes(pkt.data)) {
+		let rx: List[U8] = []
+		match srvSock.RecvFrom(rx, 4096) {
+			.Ok(meta) => {
+				match Decode(rx) {
 					.Ok(reqMsg) => {
 						let resp = Message.BuildTextResponse(reqMsg, MsgCode.CONTENT, "real")
 						match Encode(resp) {
 							.Ok(wire) => {
-								match serverSock.SendTo(BytesToString(wire), pkt.host, pkt.port) {
+								match srvSock.SendTo(wire.AsSlice(), meta.from) {
 									.Ok(_) => {
 										handled = true
 									}
@@ -100,7 +115,7 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 			t.Assert(resp.msgType == .Acknowledgement, "expected ACK response")
 			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
 			t.Equal(resp.PayloadString(), "real")
-			t.Assert(!BytesEqual(resp.payload, CoapTransportTestBytes("forged")), "must ignore forged payload")
+			t.Assert(!BytesEqual(resp.payload, StringToBytes("forged")), "must ignore forged payload")
 		}
 		.Err(e) => t.Fail("CON request failed: " + e)
 	}
@@ -111,15 +126,22 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 
 @Test
 fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
-	var serverSock = match net.UdpSocket.Bind("127.0.0.1", 0) {
+	var serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.ToString())
 			return
 		}
 	}
-	serverSock.SetReadTimeoutMs(400)
-	let serverPort = serverSock.Port()
+	serverSock.SetReadTimeout(time.Duration.FromMillis(400))
+	let boundAddr = match serverSock.LocalAddr() {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("server local addr failed: " + e.ToString())
+			return
+		}
+	}
+	let serverPort = boundAddr.port as I64
 
 	let cfg = TransmissionConfig{
 		ackTimeoutMs: 30
@@ -140,21 +162,24 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 	}
 
 	let srvTask = spawn {
+		var srvSock = serverSock
 		var received: I64 = 0
 		var replied = false
+		let rx: List[U8] = []
 		var i: I64 = 0
 		for i < 3 {
 			if !replied {
-				match serverSock.RecvFrom(4096) {
-					.Ok(pkt) => {
+				rx.Clear()
+				match srvSock.RecvFrom(rx, 4096) {
+					.Ok(meta) => {
 						received += 1
 						if received == 2 {
-							match Decode(StringToBytes(pkt.data)) {
+							match Decode(rx) {
 								.Ok(reqMsg) => {
 									let resp = Message.BuildTextResponse(reqMsg, MsgCode.CONTENT, "after-retry")
 									match Encode(resp) {
 										.Ok(wire) => {
-											match serverSock.SendTo(BytesToString(wire), pkt.host, pkt.port) {
+											match srvSock.SendTo(wire.AsSlice(), meta.from) {
 												.Ok(_) => {
 													replied = true
 												}
@@ -191,4 +216,160 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 
 	let received = srvTask.Join()
 	t.Equal(received, 2)
+}
+
+@Test
+fun TestLegacyCoapStructLiteralsRemainCompilable(t: ^testing.Test) {
+	var sock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("bind failed: " + e.ToString())
+			return
+		}
+	}
+	// Old CoapClient literal without the appended target/recvBuf fields must still compile.
+	var legacyClient = CoapClient{
+		sock: sock
+		host: "127.0.0.1"
+		port: 5683
+		nextMsgId: 1 as U16
+		nextToken: 1 as U64
+		maxPacketSize: DEFAULT_MAX_PACKET_SIZE
+		config: TransmissionConfig.Default()
+	}
+	t.Equal(legacyClient.host, "127.0.0.1")
+	t.Equal(legacyClient.target.port as I64, 0)
+	t.Equal(legacyClient.recvBuf.Len(), 0)
+	legacyClient.Close()
+
+	var serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("server bind failed: " + e.ToString())
+			return
+		}
+	}
+	// Old CoapServer literal without the appended recvBuf field must still compile.
+	var legacyServer = CoapServer{ sock: serverSock; maxPacketSize: DEFAULT_MAX_PACKET_SIZE }
+	t.Equal(legacyServer.maxPacketSize, DEFAULT_MAX_PACKET_SIZE)
+	t.Equal(legacyServer.recvBuf.Len(), 0)
+	legacyServer.Close()
+}
+
+@Test
+fun TestUdpIpv6LoopbackClientAndServer(t: ^testing.Test) {
+	var server = match CoapServer.Bind("::1", 0) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("IPv6 server bind failed: " + e)
+			return
+		}
+	}
+	let port = server.Port()
+	t.Assert(port > 0, "ephemeral IPv6 server port must be > 0")
+
+	let srvTask = spawn {
+		var srv = server
+		match srv.ServeOne(TransportHandle) {
+			.Ok(_) => 1
+			.Err(_) => 0
+		}
+	}
+
+	var client = match CoapClient.Dial("::1", port) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("IPv6 client dial failed: " + e)
+			return
+		}
+	}
+	defer {
+		client.Close()
+	}
+	t.Equal(client.host, "::1")
+
+	match client.Get("/sensors/temp") {
+		.Ok(resp) => {
+			t.Assert(resp.msgType == .Acknowledgement, "expected ACK over IPv6")
+			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
+			t.Equal(resp.PayloadString(), "23.5C")
+		}
+		.Err(e) => t.Fail("IPv6 GET failed: " + e)
+	}
+
+	t.Equal(srvTask.Join(), 1)
+	server.Close()
+}
+
+@Test
+fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
+	var server = match CoapServer.Bind("127.0.0.1", 0) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("server bind failed: " + e)
+			return
+		}
+	}
+	defer {
+		server.Close()
+	}
+	let serverAddr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), server.Port() as U16)
+
+	var raw = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("raw bind failed: " + e.ToString())
+			return
+		}
+	}
+	defer {
+		raw.Close()
+	}
+	raw.SetReadTimeout(time.Duration.FromMillis(1000))
+
+	// 1. Zero-length UDP datagram must be rejected as a malformed CoAP packet.
+	let zeroTask = spawn {
+		var srv = server
+		match srv.ServeOne(TransportHandle) {
+			.Ok(_) => 0
+			.Err(e) => if e.Len() > 0 { 1 } else { 2 }
+		}
+	}
+	let empty: List[U8] = []
+	match raw.SendTo(empty.AsSlice(), serverAddr) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("zero-length send failed: " + e.ToString())
+	}
+	t.Equal(zeroTask.Join(), 1)
+
+	// 2. Malformed CON datagram (bad version 2) must be rejected with RST per RFC 7252 §4.2.
+	let badTask = spawn {
+		var srv = server
+		match srv.ServeOne(TransportHandle) {
+			.Ok(_) => 0
+			.Err(e) => if e.Len() > 0 { 1 } else { 2 }
+		}
+	}
+	let malformed: List[U8] = [0x80 as U8, 0x01 as U8, 0x12 as U8, 0x34 as U8]
+	match raw.SendTo(malformed.AsSlice(), serverAddr) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("malformed send failed: " + e.ToString())
+	}
+	t.Equal(badTask.Join(), 1)
+
+	let rx: List[U8] = []
+	match raw.RecvFrom(rx, 64) {
+		.Ok(meta) => {
+			t.Equal(meta.n, 4)
+			match Decode(rx) {
+				.Ok(rst) => {
+					t.Assert(rst.msgType == .Reset, "malformed CON must elicit RST")
+					t.Assert(rst.code.IsEmpty(), "RST must carry Empty code")
+					t.Equal(rst.messageId, 0x1234 as U16)
+				}
+				.Err(e) => t.Fail("RST decode failed: " + e)
+			}
+		}
+		.Err(e) => t.Fail("RST receive failed: " + e.ToString())
+	}
 }

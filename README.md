@@ -4,20 +4,20 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ## Features
 
-- **Zero third-party dependencies & 100% `[pure]`**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies and zero FFI (`std.ffi` / `@Extern` / `@Link`); raw byte/string conversion, cloning, and equality helpers delegate to the published pure-Lin `lin-community/bytes` 0.2.0 package. Core binary codec (`src/coap.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
+- **Zero third-party dependencies & 100% `[pure]`**: 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。Zero third-party dependencies and zero FFI (`std.ffi` / `@Extern` / `@Link`); raw byte/string conversion and cloning helpers delegate to the published pure-Lin `lin-community/bytes` 0.2.0 package, while byte equality uses native `Slice[U8]` comparison. Core binary codec (`src/coap.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
 - **Full RFC 7252 Message Codec**:
   - Message Types (`CON`, `NON`, `ACK`, `RST`) and Message Codes (`Empty`, `GET`, `POST`, `PUT`, `DELETE`, `2.01`..`2.05`, `4.00`..`4.15`, `5.00`..`5.05`) with `CodeClass()`, `CodeDetail()`, `CodeString()`, `Name()`, and `ToString()`.
   - RFC 7252 §3.1 4-bit, 8-bit (`+13`), and 16-bit (`+269`) extended option delta and length encoding/decoding with stable canonical sorting of options and RFC 7252 §3.2 variable-length unsigned integer helpers.
   - Strict RFC 7252 §3 & §4.1 packet validation (version, token length `0..8`, empty message invariants, reserved option nibble `15`, and `0xFF` payload marker with non-empty payload).
 - **RFC 7959 Block-Wise Transfer (`BlockOption`)**: Full `Block1` and `Block2` encoding/decoding (`16..1024` byte block sizes, 20-bit block numbers, `M` bit, and reserved `SZX=7` rejection).
 - **Ergonomic Builders**: `SetUriPath`, `GetUriPath`, `SetUriQuery`, `GetUriQuery`, `SetContentFormat`, `GetContentFormat`, `NewAck`, `NewReset`, `BuildResponse`, and `BuildTextResponse`.
-- **UDP Client & Server (`@When(BuildTarget.HAS_NET)`)**: `CoapClient` (`Dial`, `Send`, `Get`, `Post`, `Put`, `Delete`) and lightweight `CoapServer` (`Bind`, `ServeOne`, `Serve`) built on `std.net.UdpSocket`.
+- **UDP Client & Server (`@When(BuildTarget.HAS_NET)`)**: `CoapClient` (`Dial`, `Send`, `Get`, `Post`, `Put`, `Delete`) and lightweight `CoapServer` (`Bind`, `ServeOne`, `Serve`) built on `std.net.UdpSocket`. Supports IPv4 and IPv6 endpoints (`"127.0.0.1"`, `"::1"`, resolvable hostnames), sends directly from `Slice[U8]` without `String` round-trips, and reuses a preallocated 65535-byte receive buffer (cleared before every datagram) across receives.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.1.0"
+"lin-community/coap" = "0.1.3"
 ```
 
 ```bash

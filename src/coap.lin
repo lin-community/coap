@@ -4,6 +4,7 @@
 //! including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
 
 import bytes as byteutil
+import core.bits
 
 /// CoAP protocol version (RFC 7252 §3).
 pub const VERSION: U8 = 1 as U8
@@ -744,7 +745,7 @@ def Message {
 
 /// Stable insertion sort of options by ascending option number, preserving order of repeatable options.
 fun StableSortOptions(opts: List[CoapOption]) -> List[CoapOption] {
-	let sorted: List[CoapOption] = []
+	let sorted = List[CoapOption].WithCapacity(opts.Len())
 	var i: I64 = 0
 	for i < opts.Len() {
 		sorted.Push(opts[i])
@@ -785,17 +786,16 @@ pub fun Encode(msg: Message) -> List[U8] ! String {
 		return .Err("coap: empty message (0.00) must not carry token, options, or payload (RFC 7252 §4.1)")
 	}
 
-	let out: List[U8] = []
+	let estCap = 4 + tkl + msg.payload.Len() + msg.options.Len() * 4
+	let out = List[U8].WithCapacity(estCap)
 	let b0 = (VERSION as I64 << 6 | (msg.msgType.ToU8() as I64 & 0x03) << 4 | tkl & 0x0F) as U8
 	out.Push(b0)
 	out.Push(msg.code.raw)
 	out.Push((msg.messageId as I64 >> 8 & 0xFF) as U8)
 	out.Push((msg.messageId as I64 & 0xFF) as U8)
 
-	var ti: I64 = 0
-	for ti < tkl {
-		out.Push(msg.token[ti])
-		ti += 1
+	if tkl > 0 {
+		out.AppendSlice(msg.token.AsSlice())
 	}
 
 	let sortedOpts = StableSortOptions(msg.options)
@@ -817,10 +817,8 @@ pub fun Encode(msg: Message) -> List[U8] ! String {
 		out.Push((dNib << 4 | lNib) as U8)
 		AppendOptExtended(out, delta)
 		AppendOptExtended(out, optLen)
-		var vi: I64 = 0
-		for vi < optLen {
-			out.Push(opt.value[vi])
-			vi += 1
+		if optLen > 0 {
+			out.AppendSlice(opt.value.AsSlice())
 		}
 		prevNum = opt.number
 		oi += 1
@@ -828,11 +826,7 @@ pub fun Encode(msg: Message) -> List[U8] ! String {
 
 	if msg.payload.Len() > 0 {
 		out.Push(PAYLOAD_MARKER)
-		var pi: I64 = 0
-		for pi < msg.payload.Len() {
-			out.Push(msg.payload[pi])
-			pi += 1
-		}
+		out.AppendSlice(msg.payload.AsSlice())
 	}
 
 	.Ok(out)
@@ -850,9 +844,11 @@ fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64)
 		if pos + 1 >= data.Len() {
 			return .Err("coap: truncated 16-bit extended option field")
 		}
-		let hi = data[pos] as I64
-		let lo = data[pos + 1] as I64
-		return .Ok(.((hi << 8 | lo) + 269, pos + 2))
+		let ext = match bits.ReadU16BE(data.AsSlice(), pos) {
+			.Some(v) => v as I64
+			.None => return .Err("coap: truncated 16-bit extended option field")
+		}
+		return .Ok(.(ext + 269, pos + 2))
 	}
 	.Err("coap: reserved option nibble 15 in option header (RFC 7252 §3.1)")
 }
@@ -880,17 +876,18 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 	if n < 4 + tkl { return .Err("coap: packet truncated inside token") }
 
 	let code = MsgCode.FromByte(data[1])
-	let messageId = (data[2] as I64 << 8 | data[3] as I64) as U16
+	let messageId = match bits.ReadU16BE(data.AsSlice(), 2) {
+		.Some(v) => v
+		.None => return .Err("coap: packet truncated inside header")
+	}
 
 	if code.IsEmpty() && (tkl > 0 || n > 4) {
 		return .Err("coap: empty message (0.00) must be exactly 4 bytes (RFC 7252 §4.1)")
 	}
 
-	let token: List[U8] = []
-	var ti: I64 = 0
-	for ti < tkl {
-		token.Push(data[4 + ti])
-		ti += 1
+	let token = List[U8].WithCapacity(tkl)
+	if tkl > 0 {
+		token.AppendSlice(data.AsSlice()[4..4 + tkl])
 	}
 
 	let options: List[CoapOption] = []
@@ -905,10 +902,9 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 			if pos >= n {
 				return .Err("coap: payload marker 0xFF followed by zero-length payload (RFC 7252 §3)")
 			}
-			for pos < n {
-				payload.Push(data[pos])
-				pos += 1
-			}
+			payload.Reserve(n - pos)
+			payload.AppendSlice(data.AsSlice()[pos..n])
+			pos = n
 			break
 		}
 		pos += 1
@@ -927,11 +923,9 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 			return .Err("coap: option value truncated past end of packet")
 		}
 		optNum += delta
-		let val: List[U8] = []
-		var vi: I64 = 0
-		for vi < optLen {
-			val.Push(data[pos + vi])
-			vi += 1
+		let val = List[U8].WithCapacity(optLen)
+		if optLen > 0 {
+			val.AppendSlice(data.AsSlice()[pos..pos + optLen])
 		}
 		pos += optLen
 		options.Push(CoapOption{ number: optNum; value: val })
@@ -949,5 +943,5 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 
 /// Returns `true` if two byte slices have identical length and contents.
 pub fun BytesEqual(a: List[U8], b: List[U8]) -> Bool {
-	byteutil.EqualBytes(a, b)
+	a.AsSlice() == b.AsSlice()
 }
