@@ -82,7 +82,7 @@ def CoapClient {
 	/// Supports IPv4 literals, IPv6 literals (`::1` / `[::1]`), and resolvable hostnames.
 	pub fun DialWithConfig(host: String, port: I64, config: TransmissionConfig) -> CoapClient ! String {
 		if port <= 0 || port > 65535 {
-			return .Err("coap: invalid port: " + I64ToString(port))
+			return .Err("coap: invalid port: " + port.ToString())
 		}
 		let ip = try CoapResolveFirst(host)
 		let target = net.SocketAddr.New(ip, port as U16)
@@ -133,7 +133,7 @@ def CoapClient {
 			.Err(e) => return .Err(CoapIoError("coap: udp send failed", e))
 		}
 		if sent != wire.Len() {
-			return .Err("coap: short udp send (" + I64ToString(sent) + "/" + I64ToString(wire.Len()) + ")")
+			return .Err("coap: short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")")
 		}
 		.Ok(.())
 	}
@@ -270,7 +270,7 @@ def CoapServer {
 	/// Binds a CoAP UDP server on IPv4/IPv6 `host:port` (pass `0` for an ephemeral port).
 	pub fun Bind(host: String, port: I64) -> CoapServer ! String {
 		if port < 0 || port > 65535 {
-			return .Err("coap: invalid port: " + I64ToString(port))
+			return .Err("coap: invalid port: " + port.ToString())
 		}
 		let ip = try CoapResolveFirst(host)
 		let sock = try CoapUdpBind(ip, port as U16)
@@ -317,7 +317,7 @@ def CoapServer {
 			match self.sock.SendTo(wire.AsSlice(), meta.from) {
 				.Ok(sent) => {
 					if sent != wire.Len() {
-						return .Err("coap: short udp send (" + I64ToString(sent) + "/" + I64ToString(wire.Len()) + ")")
+						return .Err("coap: short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")")
 					}
 				}
 				.Err(e) => return .Err(CoapIoError("coap: udp send failed", e))
