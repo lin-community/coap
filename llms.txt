@@ -1,0 +1,132 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src` [Requires: `HAS_NET`]
+Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec and RFC 7959 Block1/Block2 support.
+- `pub const VERSION: U8` — CoAP protocol version (RFC 7252 §3).
+- `pub const DEFAULT_PORT: I64` — Default CoAP UDP port (RFC 7252 §6.1).
+- `pub const DEFAULT_SECURE_PORT: I64` — Default CoAP over DTLS UDP port (RFC 7252 §6.2).
+- `pub const PAYLOAD_MARKER: U8` — Payload marker byte separating options from payload (RFC 7252 §3).
+- `pub const MAX_TOKEN_LEN: I64` — Maximum RFC 7252 token length in bytes (0..8).
+- `pub const MAX_OPTION_EXT: I64` — Maximum encodable option delta or length (`269 + 65535`).
+- `pub enum MsgType { Confirmable NonConfirmable Acknowledgement Reset }` — RFC 7252 §3 2-bit CoAP message type.
+- `pub fun MsgType.FromU8(raw: U8) -> Option[MsgType]` — Decodes a 2-bit wire type value (`0..3`), returning `.None` for out-of-range values.
+- `pub fun MsgType.ToU8(self) -> U8` — Encodes this message type into its 2-bit wire value (`0..3`).
+- `pub fun MsgType.ToString(self) -> String` — Returns the standard 3-letter CoAP abbreviation (`CON`, `NON`, `ACK`, or `RST`).
+- `pub const CON: MsgType` — Top-level message type aliases matching RFC 7252 mnemonics.
+- `pub const NON: MsgType` — Top-level message type aliases matching RFC 7252 mnemonics.
+- `pub const ACK: MsgType` — Top-level message type aliases matching RFC 7252 mnemonics.
+- `pub const RST: MsgType` — Top-level message type aliases matching RFC 7252 mnemonics.
+- `pub struct MsgCode { pub raw: U8 }` — RFC 7252 §12.1 8-bit CoAP message code (`class` in upper 3 bits, `detail` in lower 5 bits).
+- `pub fun MsgCode.New(class: I64, detail: I64) -> MsgCode` — Constructs a `MsgCode` from a 3-bit `class` (`0..7`) and 5-bit `detail` (`0..31`).
+- `pub fun MsgCode.FromByte(raw: U8) -> MsgCode` — Wraps a raw wire byte as a `MsgCode`.
+- `pub fun MsgCode.CodeClass(self) -> I64` — Returns the 3-bit code class (`0..7`).
+- `pub fun MsgCode.CodeDetail(self) -> I64` — Returns the 5-bit code detail (`0..31`).
+- `pub fun MsgCode.IsEmpty(self) -> Bool` — Returns `true` if this is the Empty message code (`0.00`).
+- `pub fun MsgCode.IsRequest(self) -> Bool` — Returns `true` if this is a request method code (`0.01..0.31`).
+- `pub fun MsgCode.IsResponse(self) -> Bool` — Returns `true` if this is a response code (class 2, 4, or 5).
+- `pub fun MsgCode.IsSuccess(self) -> Bool` — Returns `true` if this is a `2.xx` Success response code.
+- `pub fun MsgCode.IsClientError(self) -> Bool` — Returns `true` if this is a `4.xx` Client Error response code.
+- `pub fun MsgCode.IsServerError(self) -> Bool` — Returns `true` if this is a `5.xx` Server Error response code.
+- `pub fun MsgCode.CodeString(self) -> String` — Formats the numeric `c.dd` representation (e.g. `"2.05"` or `"4.04"`).
+- `pub fun MsgCode.Name(self) -> String` — Returns the standard RFC 7252 / RFC 7959 / RFC 8132 reason name, or `""` for unassigned codes.
+- `pub fun MsgCode.Eq(self, other: MsgCode) -> Bool`
+- `pub fun MsgCode.ToString(self) -> String` — Formats this code as `"c.dd Name"` (e.g. `"2.05 Content"`), or `"c.dd"` if unassigned.
+- `pub struct OptionNum {}` — RFC 7252 §12.2, RFC 7641 (Observe), and RFC 7959 (Block1/Block2/Size1/Size2) Option Numbers.
+- `pub struct ContentFormat {}` — RFC 7252 §12.3 CoAP Content-Format media type identifiers.
+- `pub fun BytesEqual(a: List[U8], b: List[U8]) -> Bool` — Returns `true` if two byte slices have identical length and contents.
+- `pub struct Message { pub msgType: MsgType pub code: MsgCode pub messageId: U16 pub token: List[U8] pub options: List[CoapOption] pub payload: List[U8] }` — An RFC 7252 CoAP message.
+- `pub fun Message.New(msgType: MsgType, code: MsgCode, messageId: U16) -> Message` — Constructs a new empty `Message` with the given type, code, and message ID.
+- `pub fun Message.NewRequest(msgType: MsgType, code: MsgCode, messageId: U16, token: List[U8], uriPath: String) -> Message` — Constructs a request message with token and `Uri-Path` options populated from `uriPath`.
+- `pub fun Message.NewAck(req: Message) -> Message` — Creates an Empty `ACK` matching `req.messageId` (RFC 7252 §4.2).
+- `pub fun Message.NewReset(req: Message) -> Message` — Creates an Empty `RST` matching `req.messageId` (RFC 7252 §4.2).
+- `pub fun Message.BuildResponse(req: Message, code: MsgCode, payload: List[U8]) -> Message` — Builds a CoAP response echoing `req`'s token and message ID (piggybacked `ACK` for `CON`, `NON` for `NON`).
+- `pub fun Message.BuildTextResponse(req: Message, code: MsgCode, text: String) -> Message` — Builds a `text/plain` CoAP response for `req`.
+- `pub fun Message.AddOption(var self, opt: CoapOption)` — Appends an option to this message.
+- `pub fun Message.AddStringOption(var self, number: I64, value: String)` — Appends a UTF-8 string option.
+- `pub fun Message.AddUintOption(var self, number: I64, value: U64)` — Appends a variable-length unsigned integer option.
+- `pub fun Message.RemoveOptions(var self, number: I64)` — Removes all options with the given option `number`.
+- `pub fun Message.GetOptions(self, number: I64) -> List[CoapOption]` — Returns all options matching `number` in message order.
+- `pub fun Message.GetFirstOption(self, number: I64) -> Option[CoapOption]` — Returns the first option matching `number`, or `.None` if absent.
+- `pub fun Message.SetPayload(var self, payload: List[U8])` — Replaces the message payload bytes.
+- `pub fun Message.SetPayloadString(var self, text: String)` — Replaces the message payload with UTF-8 string bytes.
+- `pub fun Message.PayloadString(self) -> String` — Returns the message payload decoded as a `String`.
+- `pub fun Message.SetUriPath(var self, path: String)` — Replaces `Uri-Path` options by splitting `path` on `/` (ignoring leading/trailing/empty segments).
+- `pub fun Message.GetUriPath(self) -> String` — Reconstructs the normalized URI path from all `Uri-Path` options (always prefixed with `/`).
+- `pub fun Message.SetUriQuery(var self, query: String)` — Replaces `Uri-Query` options by splitting `query` on `&` (stripping a leading `?` if present).
+- `pub fun Message.GetUriQuery(self) -> List[String]` — Returns all `Uri-Query` option values as a `List[String]`.
+- `pub fun Message.SetContentFormat(var self, cf: U64)` — Sets the `Content-Format` option (replacing any existing `Content-Format`).
+- `pub fun Message.GetContentFormat(self) -> Option[U64]` — Returns the `Content-Format` option value if present and valid.
+- `pub fun Message.SetBlock1(var self, block: BlockOption) -> Result[Unit,String]` — Sets the RFC 7959 `Block1` option (replacing any previous `Block1`).
+- `pub fun Message.GetBlock1(self) -> Result[Option[BlockOption],String]` — Decodes the RFC 7959 `Block1` option if present.
+- `pub fun Message.SetBlock2(var self, block: BlockOption) -> Result[Unit,String]` — Sets the RFC 7959 `Block2` option (replacing any previous `Block2`).
+- `pub fun Message.GetBlock2(self) -> Result[Option[BlockOption],String]` — Decodes the RFC 7959 `Block2` option if present.
+- `pub fun Message.Encode(self) -> Result[List[U8],String]` — Serializes this message to RFC 7252 wire bytes.
+- `pub fun Encode(msg: Message) -> Result[List[U8],String]` — Encodes a CoAP `Message` into RFC 7252 wire bytes (canonically sorting options stably by number).
+- `pub fun Decode(data: List[U8]) -> Result[Message,String]` — Decodes RFC 7252 wire bytes into a `Message`, rejecting malformed packets strictly per RFC 7252 §3 & §4.1.
+- `pub fun StringToBytes(s: String) -> List[U8]` — Converts a `String` into a fresh `List[U8]` byte buffer.
+- `pub fun BytesToString(bytes: List[U8]) -> String` — Converts a `List[U8]` byte buffer into a `String`.
+- `pub fun EncodeUint(v: U64) -> List[U8]` — Encodes an unsigned integer using RFC 7252 §3.2 variable-length big-endian representation (`0` -> empty).
+- `pub fun DecodeUint(bytes: List[U8]) -> Result[U64,String]` — Decodes an RFC 7252 §3.2 variable-length big-endian unsigned integer (`0..8` bytes).
+- `pub struct CoapOption { pub number: I64 pub value: List[U8] }` — A single CoAP option (option number and raw value bytes).
+- `pub fun CoapOption.Bytes(number: I64, value: List[U8]) -> CoapOption` — Creates an option with raw byte `value`.
+- `pub fun CoapOption.String(number: I64, value: String) -> CoapOption` — Creates an option with UTF-8 string `value`.
+- `pub fun CoapOption.Uint(number: I64, value: U64) -> CoapOption` — Creates an option with an RFC 7252 variable-length unsigned integer `value`.
+- `pub fun CoapOption.Empty(number: I64) -> CoapOption` — Creates an option with a zero-length (empty) value.
+- `pub fun CoapOption.AsString(self) -> String` — Decodes the option value as a `String`.
+- `pub fun CoapOption.AsUint(self) -> Result[U64,String]` — Decodes the option value as an RFC 7252 variable-length unsigned integer.
+- `pub fun CoapOption.IsCritical(self) -> Bool` — Returns `true` if this option is Critical (RFC 7252 §5.4.1, LSB = 1).
+- `pub fun CoapOption.IsUnsafe(self) -> Bool` — Returns `true` if this option is UnSafe to forward by proxies (RFC 7252 §5.4.2, bit 1 = 1).
+- `pub fun CoapOption.IsNoCacheKey(self) -> Bool` — Returns `true` if this option is NoCacheKey (RFC 7252 §5.4.2, `(num & 0x1E) == 0x1C`).
+- `pub struct BlockOption { pub num: U32 pub more: Bool pub szx: U8 }` — RFC 7959 Block1 / Block2 block-wise transfer option value.
+- `pub fun BlockOption.New(num: U32, more: Bool, blockSize: I64) -> Result[BlockOption,String]` — Constructs a `BlockOption` from block number `num`, `more` flag, and power-of-two `blockSize` (16..1024).
+- `pub fun BlockOption.BlockSize(self) -> I64` — Returns the block payload size in bytes (`2^(szx + 4)`).
+- `pub fun BlockOption.Encode(self) -> Result[List[U8],String]` — Encodes this `BlockOption` into its minimal 0..3 byte RFC 7959 wire representation.
+- `pub fun BlockOption.Decode(bytes: List[U8]) -> Result[BlockOption,String]` — Decodes an RFC 7959 Block1/Block2 option byte sequence (0..3 bytes).
+- `pub fun BlockOption.ToOption(self, optNum: I64) -> Result[CoapOption,String]` — Wraps this `BlockOption` as a `CoapOption` with option number `optNum` (`OptionNum.BLOCK1` or `OptionNum.BLOCK2`).
+- `pub struct TransmissionConfig { pub ackTimeoutMs: I64 pub ackRandomFactorNum: I64 pub ackRandomFactorDen: I64 pub maxRetransmit: I64 }` — RFC 7252 §4.8 transmission parameters.
+- `pub fun TransmissionConfig.Default() -> TransmissionConfig` — Returns the RFC 7252 §4.8 default transmission parameters
+- `pub fun TransmissionConfig.MinInitialTimeoutMs(self) -> I64` — Computes the minimum initial timeout (`ACK_TIMEOUT`).
+- `pub fun TransmissionConfig.MaxInitialTimeoutMs(self) -> I64` — Computes the maximum initial timeout (`ACK_TIMEOUT * ACK_RANDOM_FACTOR`).
+- `pub struct RetransmitTracker { /* private fields */ }` — Exponential-backoff retransmission state machine for a single CON message (RFC 7252 §4.2).
+- `pub fun RetransmitTracker.WithInitialTimeout(config: TransmissionConfig, initialTimeoutMs: I64) -> RetransmitTracker` — Creates a deterministic tracker with an explicit initial timeout in milliseconds.
+- `pub fun RetransmitTracker.NewRandom(config: TransmissionConfig, var rng: rand.Rng) -> RetransmitTracker` — Creates a tracker whose initial timeout is uniformly sampled from
+- `pub fun RetransmitTracker.CurrentTimeoutMs(self) -> I64` — Returns the timeout in milliseconds to wait for the current transmission attempt.
+- `pub fun RetransmitTracker.Transmissions(self) -> I64` — Returns total number of transmissions performed so far (initial + retransmissions).
+- `pub fun RetransmitTracker.RetransmitCount(self) -> I64` — Returns the number of retransmissions performed so far (`0..=maxRetransmit`).
+- `pub fun RetransmitTracker.TotalWaitedMs(self) -> I64` — Returns cumulative timeout milliseconds elapsed across failed attempts.
+- `pub fun RetransmitTracker.RecordSend(var self)` — Records a transmission attempt (initial or retransmission).
+- `pub fun RetransmitTracker.OnTimeout(var self) -> Bool` — Advances state after a receive timeout: doubles the timeout (`timeout *= 2`) and
+- `pub const DEFAULT_MAX_PACKET_SIZE: I64`
+- `pub struct CoapClient { pub host: String pub port: I64 pub maxPacketSize: I64 /* private fields */ }`
+- `pub fun CoapClient.Dial(host: String, port: I64) -> Result[CoapClient,String]` — Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with RFC 7252 defaults.
+- `pub fun CoapClient.DialWithConfig(host: String, port: I64, config: TransmissionConfig) -> Result[CoapClient,String]` — Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with custom CON retransmission parameters.
+- `pub fun CoapClient.LocalPort(self) -> I64` — Returns the locally bound ephemeral UDP port.
+- `pub fun CoapClient.NextMessageId(var self) -> U16` — Allocates the next monotonically increasing 16-bit CoAP Message ID.
+- `pub fun CoapClient.NextToken(var self) -> List[U8]` — Allocates the next 4-byte CoAP request token.
+- `pub fun CoapClient.SendNoWait(var self, msg: Message) -> Result[Unit,String]` — Encodes and transmits `msg` without waiting for a response (useful for `NON`, `ACK`, or `RST`).
+- `pub fun CoapClient.Send(var self, msg: Message) -> Result[Message,String]` — Sends `msg` and waits for the matching CoAP response (matching token or Message ID).
+- `pub fun CoapClient.Get(var self, path: String) -> Result[Message,String]` — Sends a confirmable `GET` request to `path` and returns the server's response.
+- `pub fun CoapClient.Post(var self, path: String, contentFormat: U64, payload: List[U8]) -> Result[Message,String]` — Sends a confirmable `POST` request with `contentFormat` and `payload` to `path`.
+- `pub fun CoapClient.Put(var self, path: String, contentFormat: U64, payload: List[U8]) -> Result[Message,String]` — Sends a confirmable `PUT` request with `contentFormat` and `payload` to `path`.
+- `pub fun CoapClient.Delete(var self, path: String) -> Result[Message,String]` — Sends a confirmable `DELETE` request to `path`.
+- `pub fun CoapClient.Close(var self)` — Closes the underlying UDP socket (idempotent).
+- `pub struct CoapServer { pub maxPacketSize: I64 /* private fields */ }`
+- `pub fun CoapServer.Bind(host: String, port: I64) -> Result[CoapServer,String]` — Lightweight UDP CoAP server backed by `std.net.UdpSocket`.
+- `pub fun CoapServer.Port(self) -> I64` — Returns the bound local UDP port.
+- `pub fun CoapServer.ServeOne(var self, handler: Func(Message)->Option[Message]) -> Result[Unit,String]` — Receives and handles a single CoAP UDP datagram using `handler`.
+- `pub fun CoapServer.Serve(var self, handler: Func(Message)->Option[Message]) -> Result[Unit,String]` — Continuously serves incoming CoAP datagrams until the socket is closed or returns a fatal error.
+- `pub fun CoapServer.Close(var self)` — Closes the underlying UDP socket (idempotent).
+

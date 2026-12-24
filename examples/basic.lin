@@ -1,0 +1,43 @@
+//! Basic example demonstrating pure-Lin CoAP message encoding, decoding, and Block1/Block2 options.
+
+import coap
+
+pub fun Main() -> I64 {
+	var req = coap.Message.New(.Confirmable, coap.MsgCode.GET, 0x7d34 as U16)
+	req.token = [0x11 as U8, 0x22 as U8]
+	req.SetUriPath("/sensors/temperature")
+	req.SetUriQuery("unit=celsius")
+
+	let blk = match coap.BlockOption.New(0 as U32, true, 64) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println("block error: " + e)
+			return 1
+		}
+	}
+	if let .Err(e) = req.SetBlock2(blk) {
+		Println("set block2 error: " + e)
+		return 1
+	}
+
+	let wire = match coap.Encode(req) {
+		.Ok(bytes) => bytes
+		.Err(e) => {
+			Println("encode error: " + e)
+			return 1
+		}
+	}
+
+	match coap.Decode(wire) {
+		.Ok(decoded) => {
+			Println(decoded.msgType.ToString() + " " + decoded.code.ToString() + " " + decoded.GetUriPath())
+			let resp = coap.Message.BuildTextResponse(decoded, coap.MsgCode.CONTENT, "23.5C")
+			Println("resp: " + resp.code.ToString() + " body=" + resp.PayloadString())
+			0
+		}
+		.Err(e) => {
+			Println("decode error: " + e)
+			1
+		}
+	}
+}

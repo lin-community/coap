@@ -1,6 +1,6 @@
 [package]
 name = "coap"
-version = "0.1.7"
+version = "0.1.8"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin RFC 7252 CoAP IoT protocol binary codec, RFC 7959 Block1/Block2 options, and std.net UDP client/server."
