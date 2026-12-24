@@ -33,8 +33,10 @@ pub fun EncodeUint(v: U64) -> List[U8] {
 }
 
 /// Decodes an RFC 7252 §3.2 variable-length big-endian unsigned integer (`0..8` bytes).
-pub fun DecodeUint(bytes: List[U8]) -> U64 ! String {
-	if bytes.Len() > 8 { return .Err("coap: uint option value exceeds 8 bytes") }
+pub fun DecodeUint(bytes: List[U8]) -> U64 ! CoapError {
+	if bytes.Len() > 8 {
+		return .Err(CoapError.New(.LimitExceeded, "uint option value exceeds 8 bytes"))
+	}
 	var acc: U64 = 0 as U64
 	var i: I64 = 0
 	for i < bytes.Len() {
@@ -83,7 +85,7 @@ def CoapOption {
 
 	/// Decodes the option value as an RFC 7252 variable-length unsigned integer.
 
-	pub fun AsUint(self) -> U64 ! String {
+	pub fun AsUint(self) -> U64 ! CoapError {
 		DecodeUint(self.value)
 	}
 
@@ -118,9 +120,9 @@ pub struct BlockOption {
 
 def BlockOption {
 	/// Constructs a `BlockOption` from block number `num`, `more` flag, and power-of-two `blockSize` (16..1024).
-	pub fun New(num: U32, more: Bool, blockSize: I64) -> BlockOption ! String {
+	pub fun New(num: U32, more: Bool, blockSize: I64) -> BlockOption ! CoapError {
 		if num > 0xFFFFF as U32 {
-			return .Err("coap: block number exceeds 20-bit limit (1048575)")
+			return .Err(CoapError.New(.LimitExceeded, "block number exceeds 20-bit limit (1048575)"))
 		}
 		let szx: U8 = match blockSize {
 			16 => 0 as U8
@@ -130,7 +132,7 @@ def BlockOption {
 			256 => 4 as U8
 			512 => 5 as U8
 			1024 => 6 as U8
-			_ => return .Err("coap: invalid block size (expected power of two in 16..1024)")
+			_ => return .Err(CoapError.New(.InvalidInput, "invalid block size (expected power of two in 16..1024)"))
 		}
 		.Ok(BlockOption{ num: num; more: more; szx: szx })
 	}
@@ -143,12 +145,12 @@ def BlockOption {
 
 	/// Encodes this `BlockOption` into its minimal 0..3 byte RFC 7959 wire representation.
 
-	pub fun Encode(self) -> List[U8] ! String {
+	pub fun Encode(self) -> List[U8] ! CoapError {
 		if self.num > 0xFFFFF as U32 {
-			return .Err("coap: block number exceeds 20-bit limit")
+			return .Err(CoapError.New(.LimitExceeded, "block number exceeds 20-bit limit"))
 		}
 		if self.szx > 6 as U8 {
-			return .Err("coap: reserved block SZX value 7 (RFC 7959 §2.2)")
+			return .Err(CoapError.New(.Protocol, "reserved block SZX value 7 (RFC 7959 §2.2)"))
 		}
 		let mBit: U64 = if self.more { 0x08 as U64 } else { 0 as U64 }
 		let raw = self.num as U64 << 4 as U64 | mBit | self.szx as U64
@@ -157,12 +159,14 @@ def BlockOption {
 
 	/// Decodes an RFC 7959 Block1/Block2 option byte sequence (0..3 bytes).
 
-	pub fun Decode(bytes: List[U8]) -> BlockOption ! String {
-		if bytes.Len() > 3 { return .Err("coap: block option exceeds 3 bytes") }
+	pub fun Decode(bytes: List[U8]) -> BlockOption ! CoapError {
+		if bytes.Len() > 3 {
+			return .Err(CoapError.New(.LimitExceeded, "block option exceeds 3 bytes"))
+		}
 		let raw = try DecodeUint(bytes)
 		let szx = (raw & 0x07 as U64) as U8
 		if szx == 7 as U8 {
-			return .Err("coap: reserved block SZX value 7 (RFC 7959 §2.2)")
+			return .Err(CoapError.New(.Protocol, "reserved block SZX value 7 (RFC 7959 §2.2)"))
 		}
 		let more = raw & 0x08 as U64 != 0 as U64
 		let num = (raw >> 4 as U64) as U32
@@ -171,7 +175,7 @@ def BlockOption {
 
 	/// Wraps this `BlockOption` as a `CoapOption` with option number `optNum` (`OptionNum.BLOCK1` or `OptionNum.BLOCK2`).
 
-	pub fun ToOption(self, optNum: I64) -> CoapOption ! String {
+	pub fun ToOption(self, optNum: I64) -> CoapOption ! CoapError {
 		let bytes = try self.Encode()
 		.Ok(CoapOption{ number: optNum; value: bytes })
 	}

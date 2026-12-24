@@ -34,25 +34,29 @@ pub struct CoapClient {
 	recvBuf: List[U8] = []
 }
 
-fun CoapIoError(prefix: String, e: io.IoError) -> String {
-	prefix + ": " + e.ToString()
+fun CoapIoError(prefix: String, e: io.IoError) -> CoapError {
+	let kind: CoapErrorKind = match e.kind {
+		.TimedOut => .Timeout
+		_ => .Io
+	}
+	CoapError.New(kind, prefix + ": " + e.ToString())
 }
 
-fun CoapResolveFirst(host: String) -> net.IpAddr ! String {
+fun CoapResolveFirst(host: String) -> net.IpAddr ! CoapError {
 	let addrs = match net.Resolve(host) {
 		.Ok(list) => list
-		.Err(e) => return .Err(CoapIoError("coap: resolve failed for " + host, e))
+		.Err(e) => return .Err(CoapIoError("resolve failed for " + host, e))
 	}
 	if addrs.Len() == 0 {
-		return .Err("coap: host resolved to no addresses: " + host)
+		return .Err(CoapError.New(.Io, "host resolved to no addresses: " + host))
 	}
 	.Ok(addrs[0])
 }
 
-fun CoapUdpBind(ip: net.IpAddr, port: U16) -> net.UdpSocket ! String {
+fun CoapUdpBind(ip: net.IpAddr, port: U16) -> net.UdpSocket ! CoapError {
 	let sock = match net.UdpSocket.Bind(net.SocketAddr.New(ip, port)) {
 		.Ok(s) => s
-		.Err(e) => return .Err(CoapIoError("coap: udp bind failed", e))
+		.Err(e) => return .Err(CoapIoError("udp bind failed", e))
 	}
 	.Ok(sock)
 }
@@ -73,16 +77,16 @@ fun CoapSourceMatchesTarget(from: net.SocketAddr, target: net.SocketAddr) -> Boo
 
 def CoapClient {
 	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with RFC 7252 defaults.
-	pub fun Dial(host: String, port: I64) -> CoapClient ! String {
+	pub fun Dial(host: String, port: I64) -> CoapClient ! CoapError {
 		CoapClient.DialWithConfig(host, port, TransmissionConfig.Default())
 	}
 
 	/// Opens an ephemeral UDP socket targeting CoAP endpoint `host:port` with custom CON retransmission parameters.
 	///
 	/// Supports IPv4 literals, IPv6 literals (`::1` / `[::1]`), and resolvable hostnames.
-	pub fun DialWithConfig(host: String, port: I64, config: TransmissionConfig) -> CoapClient ! String {
+	pub fun DialWithConfig(host: String, port: I64, config: TransmissionConfig) -> CoapClient ! CoapError {
 		if port <= 0 || port > 65535 {
-			return .Err("coap: invalid port: " + port.ToString())
+			return .Err(CoapError.New(.InvalidInput, "invalid port: " + port.ToString()))
 		}
 		let ip = try CoapResolveFirst(host)
 		let target = net.SocketAddr.New(ip, port as U16)
@@ -126,14 +130,14 @@ def CoapClient {
 
 	/// Encodes and transmits `msg` without waiting for a response (useful for `NON`, `ACK`, or `RST`).
 
-	pub fun SendNoWait(var self, msg: Message) -> Unit ! String {
+	pub fun SendNoWait(var self, msg: Message) -> Unit ! CoapError {
 		let wire = try Encode(msg)
 		let sent = match self.sock.SendTo(wire.AsSlice(), self.target) {
 			.Ok(n) => n
-			.Err(e) => return .Err(CoapIoError("coap: udp send failed", e))
+			.Err(e) => return .Err(CoapIoError("udp send failed", e))
 		}
 		if sent != wire.Len() {
-			return .Err("coap: short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")")
+			return .Err(CoapError.New(.Io, "short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")"))
 		}
 		.Ok(.())
 	}
@@ -145,7 +149,7 @@ def CoapClient {
 	/// Datagrams whose source address/port do not match the dialed target are ignored.
 	/// Confirmable requests retransmit with exponential backoff per `TransmissionConfig`.
 
-	pub fun Send(var self, msg: Message) -> Message ! String {
+	pub fun Send(var self, msg: Message) -> Message ! CoapError {
 		let isConfirmable = msg.msgType == .Confirmable
 		var tracker = RetransmitTracker.WithInitialTimeout(self.config, self.config.MinInitialTimeoutMs())
 		try self.SendNoWait(msg)
@@ -167,7 +171,7 @@ def CoapClient {
 				.Ok(m) => m
 				.Err(e) => {
 					if !isConfirmable || acknowledgedSeparately {
-						return .Err(CoapIoError("coap: udp receive failed", e))
+						return .Err(CoapIoError("udp receive failed", e))
 					}
 					// Receive timeout: retransmit the identical CON message while backoff permits.
 					if tracker.OnTimeout() {
@@ -176,7 +180,7 @@ def CoapClient {
 						self.sock.SetReadTimeout(time.Duration.FromMillis(tracker.CurrentTimeoutMs()))
 						continue
 					}
-					return .Err("coap: retransmission limit exceeded: " + e.ToString())
+					return .Err(CoapError.New(.Timeout, "retransmission limit exceeded: " + e.ToString()))
 				}
 			}
 			// Ignore datagrams from any source other than the dialed server.
@@ -207,12 +211,12 @@ def CoapClient {
 				return .Ok(decoded)
 			}
 		}
-		.Err("coap: receive loop terminated")
+		.Err(CoapError.New(.Internal, "receive loop terminated"))
 	}
 
 	/// Sends a confirmable `GET` request to `path` and returns the server's response.
 
-	pub fun Get(var self, path: String) -> Message ! String {
+	pub fun Get(var self, path: String) -> Message ! CoapError {
 		let msgId = self.NextMessageId()
 		let tok = self.NextToken()
 		let req = Message.NewRequest(.Confirmable, MsgCode.GET, msgId, tok, path)
@@ -221,7 +225,7 @@ def CoapClient {
 
 	/// Sends a confirmable `POST` request with `contentFormat` and `payload` to `path`.
 
-	pub fun Post(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! String {
+	pub fun Post(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! CoapError {
 		let msgId = self.NextMessageId()
 		let tok = self.NextToken()
 		var req = Message.NewRequest(.Confirmable, MsgCode.POST, msgId, tok, path)
@@ -232,7 +236,7 @@ def CoapClient {
 
 	/// Sends a confirmable `PUT` request with `contentFormat` and `payload` to `path`.
 
-	pub fun Put(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! String {
+	pub fun Put(var self, path: String, contentFormat: U64, payload: List[U8]) -> Message ! CoapError {
 		let msgId = self.NextMessageId()
 		let tok = self.NextToken()
 		var req = Message.NewRequest(.Confirmable, MsgCode.PUT, msgId, tok, path)
@@ -243,7 +247,7 @@ def CoapClient {
 
 	/// Sends a confirmable `DELETE` request to `path`.
 
-	pub fun Delete(var self, path: String) -> Message ! String {
+	pub fun Delete(var self, path: String) -> Message ! CoapError {
 		let msgId = self.NextMessageId()
 		let tok = self.NextToken()
 		let req = Message.NewRequest(.Confirmable, MsgCode.DELETE, msgId, tok, path)
@@ -268,9 +272,9 @@ def CoapServer {
 	/// Lightweight UDP CoAP server backed by `std.net.UdpSocket`.
 
 	/// Binds a CoAP UDP server on IPv4/IPv6 `host:port` (pass `0` for an ephemeral port).
-	pub fun Bind(host: String, port: I64) -> CoapServer ! String {
+	pub fun Bind(host: String, port: I64) -> CoapServer ! CoapError {
 		if port < 0 || port > 65535 {
-			return .Err("coap: invalid port: " + port.ToString())
+			return .Err(CoapError.New(.InvalidInput, "invalid port: " + port.ToString()))
 		}
 		let ip = try CoapResolveFirst(host)
 		let sock = try CoapUdpBind(ip, port as U16)
@@ -288,12 +292,12 @@ def CoapServer {
 	///
 	/// If `handler` returns `.Some(resp)`, `resp` is encoded and sent back to the sender.
 
-	pub fun ServeOne(var self, handler: (Message) -> ?Message) -> Unit ! String {
+	pub fun ServeOne(var self, handler: (Message) -> ?Message) -> Unit ! CoapError {
 		let cap = CoapRecvLimit(self.maxPacketSize)
 		self.recvBuf.Clear()
 		let meta = match self.sock.RecvFrom(self.recvBuf, cap) {
 			.Ok(m) => m
-			.Err(e) => return .Err("udp " + e.ToString())
+			.Err(e) => return .Err(CoapIoError("udp receive failed", e))
 		}
 		let req = match Decode(self.recvBuf) {
 			.Ok(m) => m
@@ -317,10 +321,10 @@ def CoapServer {
 			match self.sock.SendTo(wire.AsSlice(), meta.from) {
 				.Ok(sent) => {
 					if sent != wire.Len() {
-						return .Err("coap: short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")")
+						return .Err(CoapError.New(.Io, "short udp send (" + sent.ToString() + "/" + wire.Len().ToString() + ")"))
 					}
 				}
-				.Err(e) => return .Err(CoapIoError("coap: udp send failed", e))
+				.Err(e) => return .Err(CoapIoError("udp send failed", e))
 			}
 		}
 		.Ok(.())
@@ -328,12 +332,12 @@ def CoapServer {
 
 	/// Continuously serves incoming CoAP datagrams until the socket is closed or returns a fatal error.
 
-	pub fun Serve(var self, handler: (Message) -> ?Message) -> Unit ! String {
+	pub fun Serve(var self, handler: (Message) -> ?Message) -> Unit ! CoapError {
 		for {
 			match self.ServeOne(handler) {
 				.Ok(_) => {}
 				.Err(e) => {
-					if e.StartsWith("udp ") || e.StartsWith("net: ") { return .Err(e) }
+					if e.kind == .Io || e.kind == .Timeout { return .Err(e) }
 				}
 			}
 		}

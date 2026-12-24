@@ -6,6 +6,7 @@
 
 ## 功能特性
 
+- **结构化错误（`CoapError`）**：所有可能失败的 API 均返回 `T ! CoapError`，搭配 `CoapErrorKind`（`InvalidInput`、`Protocol`、`LimitExceeded`、`Timeout`、`Io`、`Internal`），并实现 `Eq` 与 `ToString`。
 - **零第三方依赖且 100% `[pure]`**：无第三方依赖、无 FFI（`std.ffi` / `@Extern` / `@Link`）；原始字节/字符串转换与克隆辅助函数委托给纯 Lin 包 `lin-community/bytes`，字节相等性使用原生 `Slice[U8]` 比较。核心二进制编解码器无 OS 或网络依赖，可在裸机微控制器、WebAssembly（`wasm32`）、JavaScript 与原生主机等所有 Lin 目标上编译运行。
 - **完整的 RFC 7252 消息编解码**：
   - 支持消息类型（`CON`、`NON`、`ACK`、`RST`）与消息码（`Empty`、`GET`、`POST`、`PUT`、`DELETE`、`2.01`..`2.05`、`4.00`..`4.15`、`5.00`..`5.05`），并提供 `CodeClass()`、`CodeDetail()`、`CodeString()`、`Name()` 与 `ToString()`。
@@ -43,7 +44,7 @@ pub fun Main() -> I64 {
 	let wire = match coap.Encode(req) {
 		.Ok(bytes) => bytes
 		.Err(e) => {
-			Println("encode error: " + e)
+			Println("encode error: " + e.ToString())
 			return 1
 		}
 	}
@@ -71,7 +72,7 @@ pub fun Main() -> I64 {
 	var server = match coap.CoapServer.Bind("127.0.0.1", coap.DEFAULT_PORT) {
 		.Ok(s) => s
 		.Err(e) => {
-			Println("bind error: " + e)
+			Println("bind error: " + e.ToString())
 			return 1
 		}
 	}

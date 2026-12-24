@@ -48,7 +48,7 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 	var client = match CoapClient.DialWithConfig("127.0.0.1", serverPort, cfg) {
 		.Ok(c) => c
 		.Err(e) => {
-			t.Fail("client dial failed: " + e)
+			t.Fail("client dial failed: " + e.ToString())
 			return
 		}
 	}
@@ -68,7 +68,7 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 	let forgedWire = match Encode(forgedResp) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail("encode forged response failed: " + e)
+			t.Fail("encode forged response failed: " + e.ToString())
 			return
 		}
 	}
@@ -117,7 +117,7 @@ fun TestCoapClientIgnoresSpoofedUdpSource(t: ^testing.Test) {
 			t.Equal(resp.PayloadString(), "real")
 			t.Assert(!BytesEqual(resp.payload, StringToBytes("forged")), "must ignore forged payload")
 		}
-		.Err(e) => t.Fail("CON request failed: " + e)
+		.Err(e) => t.Fail("CON request failed: " + e.ToString())
 	}
 
 	let handled = srvTask.Join()
@@ -152,7 +152,7 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 	var client = match CoapClient.DialWithConfig("127.0.0.1", serverPort, cfg) {
 		.Ok(c) => c
 		.Err(e) => {
-			t.Fail("client dial failed: " + e)
+			t.Fail("client dial failed: " + e.ToString())
 			return
 		}
 	}
@@ -211,7 +211,7 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
 			t.Equal(resp.PayloadString(), "after-retry")
 		}
-		.Err(e) => t.Fail("CON retransmission request failed: " + e)
+		.Err(e) => t.Fail("CON retransmission request failed: " + e.ToString())
 	}
 
 	let received = srvTask.Join()
@@ -261,7 +261,7 @@ fun TestUdpIpv6LoopbackClientAndServer(t: ^testing.Test) {
 	var server = match CoapServer.Bind("::1", 0) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("IPv6 server bind failed: " + e)
+			t.Fail("IPv6 server bind failed: " + e.ToString())
 			return
 		}
 	}
@@ -279,7 +279,7 @@ fun TestUdpIpv6LoopbackClientAndServer(t: ^testing.Test) {
 	var client = match CoapClient.Dial("::1", port) {
 		.Ok(c) => c
 		.Err(e) => {
-			t.Fail("IPv6 client dial failed: " + e)
+			t.Fail("IPv6 client dial failed: " + e.ToString())
 			return
 		}
 	}
@@ -294,7 +294,7 @@ fun TestUdpIpv6LoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
 			t.Equal(resp.PayloadString(), "23.5C")
 		}
-		.Err(e) => t.Fail("IPv6 GET failed: " + e)
+		.Err(e) => t.Fail("IPv6 GET failed: " + e.ToString())
 	}
 
 	t.Equal(srvTask.Join(), 1)
@@ -306,7 +306,7 @@ fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
 	var server = match CoapServer.Bind("127.0.0.1", 0) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.ToString())
 			return
 		}
 	}
@@ -332,7 +332,7 @@ fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
 		var srv = server
 		match srv.ServeOne(TransportHandle) {
 			.Ok(_) => 0
-			.Err(e) => if e.Len() > 0 { 1 } else { 2 }
+			.Err(e) => if e.kind == .Protocol { 1 } else { 2 }
 		}
 	}
 	let empty: List[U8] = []
@@ -347,7 +347,7 @@ fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
 		var srv = server
 		match srv.ServeOne(TransportHandle) {
 			.Ok(_) => 0
-			.Err(e) => if e.Len() > 0 { 1 } else { 2 }
+			.Err(e) => if e.kind == .Protocol { 1 } else { 2 }
 		}
 	}
 	let malformed: List[U8] = [0x80 as U8, 0x01 as U8, 0x12 as U8, 0x34 as U8]
@@ -367,7 +367,7 @@ fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
 					t.Assert(rst.code.IsEmpty(), "RST must carry Empty code")
 					t.Equal(rst.messageId, 0x1234 as U16)
 				}
-				.Err(e) => t.Fail("RST decode failed: " + e)
+				.Err(e) => t.Fail("RST decode failed: " + e.ToString())
 			}
 		}
 		.Err(e) => t.Fail("RST receive failed: " + e.ToString())

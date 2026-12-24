@@ -11,19 +11,19 @@ pub fun Main() -> I64 {
 	let blk = match coap.BlockOption.New(0 as U32, true, 64) {
 		.Ok(b) => b
 		.Err(e) => {
-			Println("block error: " + e)
+			Println("block error: " + e.ToString())
 			return 1
 		}
 	}
 	if let .Err(e) = req.SetBlock2(blk) {
-		Println("set block2 error: " + e)
+		Println("set block2 error: " + e.ToString())
 		return 1
 	}
 
 	let wire = match coap.Encode(req) {
 		.Ok(bytes) => bytes
 		.Err(e) => {
-			Println("encode error: " + e)
+			Println("encode error: " + e.ToString())
 			return 1
 		}
 	}
@@ -36,7 +36,7 @@ pub fun Main() -> I64 {
 			0
 		}
 		.Err(e) => {
-			Println("decode error: " + e)
+			Println("decode error: " + e.ToString())
 			1
 		}
 	}

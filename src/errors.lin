@@ -1,0 +1,80 @@
+//! Structured error types for RFC 7252 CoAP codec, options, and UDP transport operations.
+
+/// Classification of errors returned by fallible `coap` APIs.
+pub enum CoapErrorKind {
+	InvalidInput
+	Protocol
+	LimitExceeded
+	Timeout
+	Io
+	Internal
+}
+
+def CoapErrorKind: Eq, ToString {
+	/// Returns `true` when both error kinds are identical.
+	pub fun Eq(self, other: CoapErrorKind) -> Bool {
+		match self {
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.Protocol => match other {
+				.Protocol => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Timeout => match other {
+				.Timeout => true
+				_ => false
+			}
+			.Io => match other {
+				.Io => true
+				_ => false
+			}
+			.Internal => match other {
+				.Internal => true
+				_ => false
+			}
+		}
+	}
+
+	/// Returns a stable snake_case label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.Protocol => "protocol"
+			.LimitExceeded => "limit_exceeded"
+			.Timeout => "timeout"
+			.Io => "io"
+			.Internal => "internal"
+		}
+	}
+}
+
+/// Structured error returned by all fallible functions in `coap`.
+pub struct CoapError {
+	pub kind: CoapErrorKind
+	pub message: String
+}
+
+def CoapError {
+	/// Creates a new `CoapError` with an explicit `kind` and human-readable `message`.
+	pub fun New(kind: CoapErrorKind, message: String) -> CoapError {
+		CoapError{ kind: kind; message: message }
+	}
+}
+
+def CoapError: Eq, ToString {
+	/// Returns `true` when both error kind and message are identical.
+	pub fun Eq(self, other: CoapError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+
+	/// Formats this error as `kind: message`.
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

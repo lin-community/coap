@@ -80,7 +80,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let reqWire = match Encode(req) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -93,7 +93,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let decReq = match Decode(reqWire) {
 		.Ok(m) => m
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
 		}
 	}
@@ -110,7 +110,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let respWire = match Encode(resp) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -122,7 +122,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let decResp = match Decode(respWire) {
 		.Ok(m) => m
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
 		}
 	}
@@ -137,7 +137,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let pingWire = match Encode(ping) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -149,7 +149,7 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	let rstWire = match Encode(rst) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -184,7 +184,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	let wire = match Encode(msg) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail("encode failed: " + e)
+			t.Fail("encode failed: " + e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -193,7 +193,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	let dec = match Decode(wire) {
 		.Ok(m) => m
 		.Err(e) => {
-			t.Fail("decode failed: " + e)
+			t.Fail("decode failed: " + e.ToString())
 			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
 		}
 	}
@@ -251,7 +251,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 		t.Equal(obs.value.Len(), 0)
 		match obs.AsUint() {
 			.Ok(v) => t.Equal(v, 0 as U64)
-			.Err(e) => t.Fail(e)
+			.Err(e) => t.Fail(e.ToString())
 		}
 	} else {
 		t.Fail("missing Observe option")
@@ -259,7 +259,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	if let .Some(ma) = dec.GetFirstOption(OptionNum.MAX_AGE) {
 		match ma.AsUint() {
 			.Ok(v) => t.Equal(v, 60000 as U64)
-			.Err(e) => t.Fail(e)
+			.Err(e) => t.Fail(e.ToString())
 		}
 	} else {
 		t.Fail("missing Max-Age option")
@@ -289,14 +289,15 @@ fun TestUintAndOptionHelpers(t: ^testing.Test) {
 		let enc = EncodeUint(vals[i])
 		match DecodeUint(enc) {
 			.Ok(v) => t.Equal(v, vals[i])
-			.Err(e) => t.Fail(e)
+			.Err(e) => t.Fail(e.ToString())
 		}
 		i += 1
 	}
 
 	// Reject >8 byte uint
-	if let .Ok(_) = DecodeUint(RepeatByte(1 as U8, 9)) {
-		t.Fail("expected error for 9-byte uint")
+	match DecodeUint(RepeatByte(1 as U8, 9)) {
+		.Ok(_) => t.Fail("expected error for 9-byte uint")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded for 9-byte uint")
 	}
 
 	// Path & Query builders
@@ -322,7 +323,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let b0 = match BlockOption.New(0 as U32, false, 16) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
 		}
 	}
@@ -330,7 +331,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let b0Bytes = match b0.Encode() {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -342,14 +343,14 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 			t.Equal(d.more, false)
 			t.Equal(d.szx, 0 as U8)
 		}
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 
 	// Block 3, more=true, size=256 (szx=4) -> raw = (3 << 4) | 8 | 4 = 0x3C (1 byte)
 	let b1 = match BlockOption.New(3 as U32, true, 256) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
 		}
 	}
@@ -357,7 +358,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let b1Bytes = match b1.Encode() {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -369,7 +370,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let bMax = match BlockOption.New(1048575 as U32, true, 1024) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			BlockOption{ num: 0 as U32; more: false; szx: 0 as U8 }
 		}
 	}
@@ -377,7 +378,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let bMaxBytes = match bMax.Encode() {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -390,15 +391,15 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	// Round-trip Block1 & Block2 inside a full CoAP Message
 	var msg = Message.New(.Confirmable, MsgCode.PUT, 77 as U16)
 	if let .Err(e) = msg.SetBlock1(b1) {
-		t.Fail(e)
+		t.Fail(e.ToString())
 	}
 	if let .Err(e) = msg.SetBlock2(bMax) {
-		t.Fail(e)
+		t.Fail(e.ToString())
 	}
 	let wire = match Encode(msg) {
 		.Ok(w) => w
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			let empty: List[U8] = []
 			empty
 		}
@@ -406,7 +407,7 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 	let dec = match Decode(wire) {
 		.Ok(m) => m
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			Message.New(.Confirmable, MsgCode.EMPTY, 0 as U16)
 		}
 	}
@@ -429,17 +430,21 @@ fun TestBlock1AndBlock2Options(t: ^testing.Test) {
 
 	// Reject reserved SZX=7 and invalid block sizes / >3-byte block options
 	let szx7: List[U8] = [0x07 as U8]
-	if let .Ok(_) = BlockOption.Decode(szx7) {
-		t.Fail("expected reserved SZX=7 to be rejected")
+	match BlockOption.Decode(szx7) {
+		.Ok(_) => t.Fail("expected reserved SZX=7 to be rejected")
+		.Err(e) => t.Assert(e.kind == .Protocol, "expected Protocol for SZX=7")
 	}
-	if let .Ok(_) = BlockOption.Decode(RepeatByte(0x01 as U8, 4)) {
-		t.Fail("expected 4-byte block option to be rejected")
+	match BlockOption.Decode(RepeatByte(0x01 as U8, 4)) {
+		.Ok(_) => t.Fail("expected 4-byte block option to be rejected")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded for 4-byte block option")
 	}
-	if let .Ok(_) = BlockOption.New(0 as U32, false, 100) {
-		t.Fail("expected non-power-of-two block size 100 to be rejected")
+	match BlockOption.New(0 as U32, false, 100) {
+		.Ok(_) => t.Fail("expected non-power-of-two block size 100 to be rejected")
+		.Err(e) => t.Assert(e.kind == .InvalidInput, "expected InvalidInput for block size 100")
 	}
-	if let .Ok(_) = BlockOption.New(1048576 as U32, false, 64) {
-		t.Fail("expected 21-bit block number to be rejected")
+	match BlockOption.New(1048576 as U32, false, 64) {
+		.Ok(_) => t.Fail("expected 21-bit block number to be rejected")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded for 21-bit block number")
 	}
 }
 
@@ -514,21 +519,40 @@ fun TestMalformedPacketsRejected(t: ^testing.Test) {
 	// 10. Encode validation errors
 	var badTokMsg = Message.New(.Confirmable, MsgCode.GET, 1 as U16)
 	badTokMsg.token = RepeatByte(1 as U8, 9)
-	if let .Ok(_) = Encode(badTokMsg) {
-		t.Fail("encoding >8-byte token must fail")
+	match Encode(badTokMsg) {
+		.Ok(_) => t.Fail("encoding >8-byte token must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded, "expected LimitExceeded for >8-byte token")
 	}
 
 	var badEmptyMsg = Message.New(.Confirmable, MsgCode.EMPTY, 1 as U16)
 	badEmptyMsg.SetPayloadString("nope")
-	if let .Ok(_) = Encode(badEmptyMsg) {
-		t.Fail("encoding Empty message with payload must fail")
+	match Encode(badEmptyMsg) {
+		.Ok(_) => t.Fail("encoding Empty message with payload must fail")
+		.Err(e) => t.Assert(e.kind == .Protocol, "expected Protocol for Empty message with payload")
 	}
 
 	var badNegOpt = Message.New(.Confirmable, MsgCode.GET, 1 as U16)
 	badNegOpt.AddOption(CoapOption.Empty(-1))
-	if let .Ok(_) = Encode(badNegOpt) {
-		t.Fail("encoding negative option number must fail")
+	match Encode(badNegOpt) {
+		.Ok(_) => t.Fail("encoding negative option number must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidInput, "expected InvalidInput for negative option number")
 	}
+}
+
+@Test
+fun TestCoapErrorTraits(t: ^testing.Test) {
+	let e1 = CoapError.New(.InvalidInput, "bad port")
+	let e2 = CoapError.New(.InvalidInput, "bad port")
+	let e3 = CoapError.New(.Protocol, "bad ver")
+	t.Assert(e1 == e2, "identical CoapError values must be equal")
+	t.Assert(!(e1 == e3), "distinct CoapError values must not be equal")
+	t.Equal(e1.kind.ToString(), "invalid_input")
+	t.Equal(e1.ToString(), "invalid_input: bad port")
+	t.Equal(CoapErrorKind.Protocol.ToString(), "protocol")
+	t.Equal(CoapErrorKind.LimitExceeded.ToString(), "limit_exceeded")
+	t.Equal(CoapErrorKind.Timeout.ToString(), "timeout")
+	t.Equal(CoapErrorKind.Io.ToString(), "io")
+	t.Equal(CoapErrorKind.Internal.ToString(), "internal")
 }
 
 @Test
@@ -610,7 +634,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 	var server = match CoapServer.Bind("127.0.0.1", 0) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("server bind failed: " + e)
+			t.Fail("server bind failed: " + e.ToString())
 			return
 		}
 	}
@@ -630,7 +654,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 	var client = match CoapClient.Dial("127.0.0.1", port) {
 		.Ok(c) => c
 		.Err(e) => {
-			t.Fail("client dial failed: " + e)
+			t.Fail("client dial failed: " + e.ToString())
 			return
 		}
 	}
@@ -647,7 +671,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.PayloadString(), "23.5C")
 			t.Assert(resp.GetContentFormat() == .Some(ContentFormat.TEXT_PLAIN), "expected TEXT_PLAIN")
 		}
-		.Err(e) => t.Fail("GET failed: " + e)
+		.Err(e) => t.Fail("GET failed: " + e.ToString())
 	}
 
 	// 2. POST /actuators/led -> 2.01 Created "led=on"
@@ -656,7 +680,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.CREATED.raw)
 			t.Equal(resp.PayloadString(), "led=on")
 		}
-		.Err(e) => t.Fail("POST failed: " + e)
+		.Err(e) => t.Fail("POST failed: " + e.ToString())
 	}
 
 	// 3. PUT /config/rate -> 2.04 Changed "rate=100ms"
@@ -665,7 +689,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.CHANGED.raw)
 			t.Equal(resp.PayloadString(), "rate=100ms")
 		}
-		.Err(e) => t.Fail("PUT failed: " + e)
+		.Err(e) => t.Fail("PUT failed: " + e.ToString())
 	}
 
 	// 4. DELETE /items/42 -> 2.02 Deleted
@@ -674,7 +698,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.DELETED.raw)
 			t.Equal(resp.payload.Len(), 0)
 		}
-		.Err(e) => t.Fail("DELETE failed: " + e)
+		.Err(e) => t.Fail("DELETE failed: " + e.ToString())
 	}
 
 	// 5. GET /unknown -> 4.04 Not Found
@@ -683,7 +707,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.NOT_FOUND.raw)
 			t.Equal(resp.PayloadString(), "not found: /unknown")
 		}
-		.Err(e) => t.Fail("GET /unknown failed: " + e)
+		.Err(e) => t.Fail("GET /unknown failed: " + e.ToString())
 	}
 
 	// 6. NON request -> NON response
@@ -694,7 +718,7 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 			t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
 			t.Equal(resp.PayloadString(), "23.5C")
 		}
-		.Err(e) => t.Fail("NON GET failed: " + e)
+		.Err(e) => t.Fail("NON GET failed: " + e.ToString())
 	}
 
 	_ = srvTask.Join()

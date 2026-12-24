@@ -234,7 +234,7 @@ def Message {
 
 	/// Sets the RFC 7959 `Block1` option (replacing any previous `Block1`).
 
-	pub fun SetBlock1(var self, block: BlockOption) -> Unit ! String {
+	pub fun SetBlock1(var self, block: BlockOption) -> Unit ! CoapError {
 		let opt = try block.ToOption(OptionNum.BLOCK1)
 		self.RemoveOptions(OptionNum.BLOCK1)
 		self.AddOption(opt)
@@ -243,7 +243,7 @@ def Message {
 
 	/// Decodes the RFC 7959 `Block1` option if present.
 
-	pub fun GetBlock1(self) -> ?BlockOption ! String {
+	pub fun GetBlock1(self) -> ?BlockOption ! CoapError {
 		match self.GetFirstOption(OptionNum.BLOCK1) {
 			.Some(opt) => {
 				let b = try BlockOption.Decode(opt.value)
@@ -255,7 +255,7 @@ def Message {
 
 	/// Sets the RFC 7959 `Block2` option (replacing any previous `Block2`).
 
-	pub fun SetBlock2(var self, block: BlockOption) -> Unit ! String {
+	pub fun SetBlock2(var self, block: BlockOption) -> Unit ! CoapError {
 		let opt = try block.ToOption(OptionNum.BLOCK2)
 		self.RemoveOptions(OptionNum.BLOCK2)
 		self.AddOption(opt)
@@ -264,7 +264,7 @@ def Message {
 
 	/// Decodes the RFC 7959 `Block2` option if present.
 
-	pub fun GetBlock2(self) -> ?BlockOption ! String {
+	pub fun GetBlock2(self) -> ?BlockOption ! CoapError {
 		match self.GetFirstOption(OptionNum.BLOCK2) {
 			.Some(opt) => {
 				let b = try BlockOption.Decode(opt.value)
@@ -276,7 +276,7 @@ def Message {
 
 	/// Serializes this message to RFC 7252 wire bytes.
 
-	pub fun Encode(self) -> List[U8] ! String {
+	pub fun Encode(self) -> List[U8] ! CoapError {
 		Encode(self)
 	}
 }
@@ -317,11 +317,13 @@ fun AppendOptExtended(out: List[U8], val: I64) {
 }
 
 /// Encodes a CoAP `Message` into RFC 7252 wire bytes (canonically sorting options stably by number).
-pub fun Encode(msg: Message) -> List[U8] ! String {
+pub fun Encode(msg: Message) -> List[U8] ! CoapError {
 	let tkl = msg.token.Len()
-	if tkl > MAX_TOKEN_LEN { return .Err("coap: token length exceeds 8 bytes") }
+	if tkl > MAX_TOKEN_LEN {
+		return .Err(CoapError.New(.LimitExceeded, "token length exceeds 8 bytes"))
+	}
 	if msg.code.IsEmpty() && (tkl > 0 || msg.options.Len() > 0 || msg.payload.Len() > 0) {
-		return .Err("coap: empty message (0.00) must not carry token, options, or payload (RFC 7252 §4.1)")
+		return .Err(CoapError.New(.Protocol, "empty message (0.00) must not carry token, options, or payload (RFC 7252 §4.1)"))
 	}
 
 	let estCap = 4 + tkl + msg.payload.Len() + msg.options.Len() * 4
@@ -341,14 +343,16 @@ pub fun Encode(msg: Message) -> List[U8] ! String {
 	var oi: I64 = 0
 	for oi < sortedOpts.Len() {
 		let opt = sortedOpts[oi]
-		if opt.number < 0 { return .Err("coap: negative option number") }
+		if opt.number < 0 {
+			return .Err(CoapError.New(.InvalidInput, "negative option number"))
+		}
 		let delta = opt.number - prevNum
 		let optLen = opt.value.Len()
 		if delta > MAX_OPTION_EXT {
-			return .Err("coap: option delta exceeds 16-bit extended maximum (65804)")
+			return .Err(CoapError.New(.LimitExceeded, "option delta exceeds 16-bit extended maximum (65804)"))
 		}
 		if optLen > MAX_OPTION_EXT {
-			return .Err("coap: option value length exceeds 16-bit extended maximum (65804)")
+			return .Err(CoapError.New(.LimitExceeded, "option value length exceeds 16-bit extended maximum (65804)"))
 		}
 		let dNib = EncodeOptNibble(delta)
 		let lNib = EncodeOptNibble(optLen)
@@ -370,57 +374,61 @@ pub fun Encode(msg: Message) -> List[U8] ! String {
 	.Ok(out)
 }
 
-fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64) ! String {
+fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64) ! CoapError {
 	if nibble < 13 { return .Ok(.(nibble, pos)) }
 	if nibble == 13 {
 		if pos >= data.Len() {
-			return .Err("coap: truncated 8-bit extended option field")
+			return .Err(CoapError.New(.Protocol, "truncated 8-bit extended option field"))
 		}
 		return .Ok(.(data[pos] as I64 + 13, pos + 1))
 	}
 	if nibble == 14 {
 		if pos + 1 >= data.Len() {
-			return .Err("coap: truncated 16-bit extended option field")
+			return .Err(CoapError.New(.Protocol, "truncated 16-bit extended option field"))
 		}
 		let ext = match bits.ReadU16BE(data.AsSlice(), pos) {
 			.Some(v) => v as I64
-			.None => return .Err("coap: truncated 16-bit extended option field")
+			.None => return .Err(CoapError.New(.Protocol, "truncated 16-bit extended option field"))
 		}
 		return .Ok(.(ext + 269, pos + 2))
 	}
-	.Err("coap: reserved option nibble 15 in option header (RFC 7252 §3.1)")
+	.Err(CoapError.New(.Protocol, "reserved option nibble 15 in option header (RFC 7252 §3.1)"))
 }
 
 /// Decodes RFC 7252 wire bytes into a `Message`, rejecting malformed packets strictly per RFC 7252 §3 & §4.1.
-pub fun Decode(data: List[U8]) -> Message ! String {
+pub fun Decode(data: List[U8]) -> Message ! CoapError {
 	let n = data.Len()
-	if n < 4 { return .Err("coap: packet shorter than 4-byte header") }
+	if n < 4 {
+		return .Err(CoapError.New(.Protocol, "packet shorter than 4-byte header"))
+	}
 
 	let b0 = data[0] as I64
 	let ver = b0 >> 6 & 0x03
 	if ver != VERSION as I64 {
-		return .Err("coap: unsupported protocol version: " + ver.ToString())
+		return .Err(CoapError.New(.Protocol, "unsupported protocol version: " + ver.ToString()))
 	}
 
 	let msgType = match MsgType.FromU8((b0 >> 4 & 0x03) as U8) {
 		.Some(t) => t
-		.None => return .Err("coap: invalid message type")
+		.None => return .Err(CoapError.New(.Protocol, "invalid message type"))
 	}
 
 	let tkl = b0 & 0x0F
 	if tkl > MAX_TOKEN_LEN {
-		return .Err("coap: invalid token length > 8 (RFC 7252 §3)")
+		return .Err(CoapError.New(.Protocol, "invalid token length > 8 (RFC 7252 §3)"))
 	}
-	if n < 4 + tkl { return .Err("coap: packet truncated inside token") }
+	if n < 4 + tkl {
+		return .Err(CoapError.New(.Protocol, "packet truncated inside token"))
+	}
 
 	let code = MsgCode.FromByte(data[1])
 	let messageId = match bits.ReadU16BE(data.AsSlice(), 2) {
 		.Some(v) => v
-		.None => return .Err("coap: packet truncated inside header")
+		.None => return .Err(CoapError.New(.Protocol, "packet truncated inside header"))
 	}
 
 	if code.IsEmpty() && (tkl > 0 || n > 4) {
-		return .Err("coap: empty message (0.00) must be exactly 4 bytes (RFC 7252 §4.1)")
+		return .Err(CoapError.New(.Protocol, "empty message (0.00) must be exactly 4 bytes (RFC 7252 §4.1)"))
 	}
 
 	let token = List[U8].WithCapacity(tkl)
@@ -438,7 +446,7 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 		if hdr == PAYLOAD_MARKER {
 			pos += 1
 			if pos >= n {
-				return .Err("coap: payload marker 0xFF followed by zero-length payload (RFC 7252 §3)")
+				return .Err(CoapError.New(.Protocol, "payload marker 0xFF followed by zero-length payload (RFC 7252 §3)"))
 			}
 			payload.Reserve(n - pos)
 			payload.AppendSlice(data.AsSlice()[pos..n])
@@ -458,7 +466,7 @@ pub fun Decode(data: List[U8]) -> Message ! String {
 		pos = lPair.1
 
 		if pos + optLen > n {
-			return .Err("coap: option value truncated past end of packet")
+			return .Err(CoapError.New(.Protocol, "option value truncated past end of packet"))
 		}
 		optNum += delta
 		let val = List[U8].WithCapacity(optLen)
