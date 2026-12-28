@@ -121,7 +121,7 @@ def MsgCode {
 	pub fun New(class: I64, detail: I64) -> MsgCode {
 		let c = class & 0x07
 		let d = detail & 0x1F
-		MsgCode{ raw: (c << 5 | d) as U8 }
+		MsgCode{ raw: ((c << 5) | d) as U8 }
 	}
 
 	/// Wraps a raw wire byte as a `MsgCode`.
@@ -133,13 +133,13 @@ def MsgCode {
 	/// Returns the 3-bit code class (`0..7`).
 
 	pub fun CodeClass(self) -> I64 {
-		self.raw as I64 >> 5 & 0x07
+		((self.raw as I64) >> 5) & 0x07
 	}
 
 	/// Returns the 5-bit code detail (`0..31`).
 
 	pub fun CodeDetail(self) -> I64 {
-		self.raw as I64 & 0x1F
+		(self.raw as I64) & 0x1F
 	}
 
 	/// Returns `true` if this is the Empty message code (`0.00`).
@@ -244,7 +244,9 @@ def MsgCode: Eq, ToString {
 	pub fun ToString(self) -> String {
 		let num = self.CodeString()
 		let name = self.Name()
-		if name == "" { return num }
+		if name == "" {
+			return num
+		}
 		num + " " + name
 	}
 }

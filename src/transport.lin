@@ -14,7 +14,11 @@ pub const DEFAULT_MAX_PACKET_SIZE: I64 = 4096
 const MAX_UDP_DATAGRAM: I64 = 65535
 
 fun CoapRecvLimit(maxPacketSize: I64) -> I64 {
-	let requested = if maxPacketSize > 0 { maxPacketSize } else { DEFAULT_MAX_PACKET_SIZE }
+	let requested = if maxPacketSize > 0 {
+		maxPacketSize
+	} else {
+		DEFAULT_MAX_PACKET_SIZE
+	}
 	if requested > MAX_UDP_DATAGRAM {
 		MAX_UDP_DATAGRAM
 	} else {
@@ -70,8 +74,12 @@ fun CoapWildcardFor(ip: net.IpAddr) -> net.IpAddr {
 }
 
 fun CoapSourceMatchesTarget(from: net.SocketAddr, target: net.SocketAddr) -> Bool {
-	if from.port != target.port { return false }
-	if from.ip.Eq(target.ip) { return true }
+	if from.port != target.port {
+		return false
+	}
+	if from.ip.Eq(target.ip) {
+		return true
+	}
 	from.ip.IsLoopback() && target.ip.IsLoopback()
 }
 
@@ -124,7 +132,12 @@ def CoapClient {
 	pub fun NextToken(var self) -> List[U8] {
 		let t = self.nextToken
 		self.nextToken = self.nextToken + 1 as U64
-		let out: List[U8] = [(t >> 24 as U64 & 0xFF as U64) as U8, (t >> 16 as U64 & 0xFF as U64) as U8, (t >> 8 as U64 & 0xFF as U64) as U8, (t & 0xFF as U64) as U8]
+		let out: List[U8] = [
+			((t >> (24 as U64)) & (0xFF as U64)) as U8,
+			((t >> (16 as U64)) & (0xFF as U64)) as U8,
+			((t >> (8 as U64)) & (0xFF as U64)) as U8,
+			(t & (0xFF as U64)) as U8,
+		]
 		out
 	}
 
@@ -184,7 +197,9 @@ def CoapClient {
 				}
 			}
 			// Ignore datagrams from any source other than the dialed server.
-			if !CoapSourceMatchesTarget(meta.from, self.target) { continue }
+			if !CoapSourceMatchesTarget(meta.from, self.target) {
+				continue
+			}
 			let decoded = match Decode(self.recvBuf) {
 				.Ok(m) => m
 				.Err(_) => continue
@@ -195,7 +210,9 @@ def CoapClient {
 			}
 			// Empty ACK to a confirmable request signals a separate response is forthcoming; keep waiting.
 			if decoded.msgType == .Acknowledgement && decoded.code.IsEmpty() && decoded.messageId == msg.messageId {
-				if msg.code.IsEmpty() { return .Ok(decoded) }
+				if msg.code.IsEmpty() {
+					return .Ok(decoded)
+				}
 				if isConfirmable {
 					acknowledgedSeparately = true
 					self.sock.SetReadTimeout(time.Duration.Zero())
@@ -304,9 +321,9 @@ def CoapServer {
 			.Err(e) => {
 				// RFC 7252 §4.2: If a CON message has a format error and 4-byte header is readable, reply with RST.
 				if self.recvBuf.Len() >= 4 {
-					let t = self.recvBuf[0] as I64 >> 4 & 0x03
+					let t = ((self.recvBuf[0] as I64) >> 4) & 0x03
 					if t == 0 {
-						let mid = (self.recvBuf[2] as I64 << 8 | self.recvBuf[3] as I64) as U16
+						let mid = (((self.recvBuf[2] as I64) << 8) | (self.recvBuf[3] as I64)) as U16
 						let rst = Message.New(.Reset, MsgCode.EMPTY, mid)
 						if let .Ok(rstWire) = Encode(rst) {
 							_ = self.sock.SendTo(rstWire.AsSlice(), meta.from)
@@ -337,7 +354,9 @@ def CoapServer {
 			match self.ServeOne(handler) {
 				.Ok(_) => {}
 				.Err(e) => {
-					if e.kind == .Io || e.kind == .Timeout { return .Err(e) }
+					if e.kind == .Io || e.kind == .Timeout {
+						return .Err(e)
+					}
 				}
 			}
 		}

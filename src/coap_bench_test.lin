@@ -8,7 +8,7 @@ fun BenchCoapRequest() -> Message {
 	req.SetUriPath("/sensors/room-42/temperature")
 	req.SetUriQuery("unit=celsius&window=60")
 	req.SetContentFormat(ContentFormat.JSON)
-	req.SetPayloadString("{\"value\":23.5,\"sensor\":\"room-42\",\"ok\":true}")
+	req.SetPayloadString(#"{"value":23.5,"sensor":"room-42","ok":true}"#)
 	req
 }
 
@@ -28,24 +28,30 @@ fun BenchCoapLargeRequest() -> Message {
 }
 
 fun BenchCoapWireChecksum(wire: List[U8]) -> I64 {
-	if wire.Len() == 0 { return -1 }
+	if wire.Len() == 0 {
+		return -1
+	}
 	wire.Len() * 31 + wire[0] as I64 + wire[wire.Len() - 1] as I64
 }
 
 fun BenchCoapMessageChecksum(msg: Message) -> I64 {
-	msg.options.Len() * 31 + msg.token.Len() + msg.payload.Len() + (if msg.payload.Len() > 0 { msg.payload[msg.payload.Len() - 1] as I64 } else { 0 })
+	msg.options.Len() * 31 + msg.token.Len() + msg.payload.Len() + (if msg.payload.Len() > 0 {
+		msg.payload[msg.payload.Len() - 1] as I64
+	} else {
+		0
+	})
 }
 
 @Bench
 fun BenchCoapEncode(b: ^testing.Bench) {
 	let req = box BenchCoapRequest()
-	b.Iter(() => {
+	b.Iter { =>
 		(*req).messageId = ((*req).messageId as I64 + 1 & 0xFFFF) as U16
 		match Encode(*req) {
 			.Ok(wire) => b.Keep(BenchCoapWireChecksum(wire))
 			.Err(_) => b.Keep(-1)
 		}
-	})
+	}
 }
 
 @Bench
@@ -57,26 +63,26 @@ fun BenchCoapDecode(b: ^testing.Bench) {
 	}
 	b.SetBytes(rawWire.Len())
 	let wire = box rawWire
-	b.Iter(() => {
+	b.Iter { =>
 		(*wire)[2] = ((*wire)[2] as I64 + 1 & 0xFF) as U8
 		match Decode(*wire) {
 			.Ok(m) => b.Keep(BenchCoapMessageChecksum(m))
 			.Err(_) => b.Keep(-1)
 		}
-	})
+	}
 }
 
 @Bench
 fun BenchCoapEncode1KB(b: ^testing.Bench) {
 	let req = box BenchCoapLargeRequest()
 	b.SetBytes(1024)
-	b.Iter(() => {
+	b.Iter { =>
 		(*req).messageId = ((*req).messageId as I64 + 1 & 0xFFFF) as U16
 		match Encode(*req) {
 			.Ok(wire) => b.Keep(BenchCoapWireChecksum(wire))
 			.Err(_) => b.Keep(-1)
 		}
-	})
+	}
 }
 
 @Bench
@@ -88,22 +94,22 @@ fun BenchCoapDecode1KB(b: ^testing.Bench) {
 	}
 	b.SetBytes(1024)
 	let wire = box rawWire
-	b.Iter(() => {
+	b.Iter { =>
 		(*wire)[2] = ((*wire)[2] as I64 + 1 & 0xFF) as U8
 		match Decode(*wire) {
 			.Ok(m) => b.Keep(BenchCoapMessageChecksum(m))
 			.Err(_) => b.Keep(-1)
 		}
-	})
+	}
 }
 
 @Bench
 fun BenchCoapDecodeMalformed(b: ^testing.Bench) {
 	let bad: List[U8] = [0x49 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xaa as U8]
-	b.Iter(() => {
+	b.Iter { =>
 		match Decode(bad) {
 			.Ok(m) => b.Keep(BenchCoapMessageChecksum(m))
 			.Err(_) => b.Keep(-1)
 		}
-	})
+	}
 }

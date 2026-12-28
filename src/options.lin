@@ -15,13 +15,15 @@ pub fun BytesToString(bytes: List[U8]) -> String {
 /// Encodes an unsigned integer using RFC 7252 §3.2 variable-length big-endian representation (`0` -> empty).
 pub fun EncodeUint(v: U64) -> List[U8] {
 	let out: List[U8] = []
-	if v == 0 as U64 { return out }
+	if v == 0 as U64 {
+		return out
+	}
 	var tmp = Array[U8, 8].Zero()
 	var count: I64 = 0
 	var cur = v
 	for cur > 0 as U64 {
-		tmp[count] = (cur & 0xFF as U64) as U8
-		cur = cur >> 8 as U64
+		tmp[count] = (cur & (0xFF as U64)) as U8
+		cur = cur >> (8 as U64)
 		count += 1
 	}
 	var i = count - 1
@@ -40,7 +42,7 @@ pub fun DecodeUint(bytes: List[U8]) -> U64 ! CoapError {
 	var acc: U64 = 0 as U64
 	var i: I64 = 0
 	for i < bytes.Len() {
-		acc = acc << 8 as U64 | bytes[i] as U64
+		acc = (acc << (8 as U64)) | (bytes[i] as U64)
 		i += 1
 	}
 	.Ok(acc)
@@ -92,19 +94,19 @@ def CoapOption {
 	/// Returns `true` if this option is Critical (RFC 7252 §5.4.1, LSB = 1).
 
 	pub fun IsCritical(self) -> Bool {
-		self.number & 1 != 0
+		(self.number & 1) != 0
 	}
 
 	/// Returns `true` if this option is UnSafe to forward by proxies (RFC 7252 §5.4.2, bit 1 = 1).
 
 	pub fun IsUnsafe(self) -> Bool {
-		self.number & 2 != 0
+		(self.number & 2) != 0
 	}
 
 	/// Returns `true` if this option is NoCacheKey (RFC 7252 §5.4.2, `(num & 0x1E) == 0x1C`).
 
 	pub fun IsNoCacheKey(self) -> Bool {
-		self.number & 0x1E == 0x1C
+		(self.number & 0x1E) == 0x1C
 	}
 }
 
@@ -140,7 +142,7 @@ def BlockOption {
 	/// Returns the block payload size in bytes (`2^(szx + 4)`).
 
 	pub fun BlockSize(self) -> I64 {
-		1 << self.szx as I64 + 4
+		1 << (self.szx as I64 + 4)
 	}
 
 	/// Encodes this `BlockOption` into its minimal 0..3 byte RFC 7959 wire representation.
@@ -153,7 +155,7 @@ def BlockOption {
 			return .Err(CoapError.New(.Protocol, "reserved block SZX value 7 (RFC 7959 §2.2)"))
 		}
 		let mBit: U64 = if self.more { 0x08 as U64 } else { 0 as U64 }
-		let raw = self.num as U64 << 4 as U64 | mBit | self.szx as U64
+		let raw = ((self.num as U64) << (4 as U64)) | mBit | (self.szx as U64)
 		.Ok(EncodeUint(raw))
 	}
 
@@ -164,12 +166,12 @@ def BlockOption {
 			return .Err(CoapError.New(.LimitExceeded, "block option exceeds 3 bytes"))
 		}
 		let raw = try DecodeUint(bytes)
-		let szx = (raw & 0x07 as U64) as U8
+		let szx = (raw & (0x07 as U64)) as U8
 		if szx == 7 as U8 {
 			return .Err(CoapError.New(.Protocol, "reserved block SZX value 7 (RFC 7959 §2.2)"))
 		}
-		let more = raw & 0x08 as U64 != 0 as U64
-		let num = (raw >> 4 as U64) as U32
+		let more = (raw & (0x08 as U64)) != 0 as U64
+		let num = (raw >> (4 as U64)) as U32
 		.Ok(BlockOption{ num: num; more: more; szx: szx })
 	}
 

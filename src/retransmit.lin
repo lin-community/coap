@@ -40,8 +40,16 @@ def TransmissionConfig {
 
 	pub fun MaxInitialTimeoutMs(self) -> I64 {
 		let base = self.MinInitialTimeoutMs()
-		let den = if self.ackRandomFactorDen > 0 { self.ackRandomFactorDen } else { 1 }
-		let num = if self.ackRandomFactorNum >= den { self.ackRandomFactorNum } else { den }
+		let den = if self.ackRandomFactorDen > 0 {
+			self.ackRandomFactorDen
+		} else {
+			1
+		}
+		let num = if self.ackRandomFactorNum >= den {
+			self.ackRandomFactorNum
+		} else {
+			den
+		}
 		base * num / den
 	}
 }
@@ -58,7 +66,11 @@ pub struct RetransmitTracker {
 def RetransmitTracker {
 	/// Creates a deterministic tracker with an explicit initial timeout in milliseconds.
 	pub fun WithInitialTimeout(config: TransmissionConfig, initialTimeoutMs: I64) -> RetransmitTracker {
-		let initMs = if initialTimeoutMs > 0 { initialTimeoutMs } else { config.MinInitialTimeoutMs() }
+		let initMs = if initialTimeoutMs > 0 {
+			initialTimeoutMs
+		} else {
+			config.MinInitialTimeoutMs()
+		}
 		RetransmitTracker{
 			config: config
 			currentTimeoutMs: initMs
@@ -74,7 +86,11 @@ def RetransmitTracker {
 	pub fun NewRandom(config: TransmissionConfig, var rng: rand.Rng) -> RetransmitTracker {
 		let lo = config.MinInitialTimeoutMs()
 		let hi = config.MaxInitialTimeoutMs()
-		let initMs = if hi > lo { rng.NextRange(lo, hi + 1) } else { lo }
+		let initMs = if hi > lo {
+			rng.NextRange(lo, hi + 1)
+		} else {
+			lo
+		}
 		RetransmitTracker.WithInitialTimeout(config, initMs)
 	}
 
@@ -115,7 +131,9 @@ def RetransmitTracker {
 	pub fun OnTimeout(var self) -> Bool {
 		self.totalWaitedMs += self.currentTimeoutMs
 		self.retransmits += 1
-		if self.retransmits > self.config.maxRetransmit { return false }
+		if self.retransmits > self.config.maxRetransmit {
+			return false
+		}
 		self.currentTimeoutMs = self.currentTimeoutMs * 2
 		true
 	}

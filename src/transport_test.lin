@@ -220,7 +220,7 @@ fun TestCoapConfirmableRetransmitsUntilAck(t: ^testing.Test) {
 
 @Test
 fun TestLegacyCoapStructLiteralsRemainCompilable(t: ^testing.Test) {
-	var sock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
+	let sock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
 			t.Fail("bind failed: " + e.ToString())
@@ -242,7 +242,7 @@ fun TestLegacyCoapStructLiteralsRemainCompilable(t: ^testing.Test) {
 	t.Equal(legacyClient.recvBuf.Len(), 0)
 	legacyClient.Close()
 
-	var serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
+	let serverSock = match net.UdpSocket.Bind(net.SocketAddr.New(net.IpAddr.LocalhostV4(), 0u16)) {
 		.Ok(s) => s
 		.Err(e) => {
 			t.Fail("server bind failed: " + e.ToString())

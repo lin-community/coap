@@ -124,7 +124,9 @@ def Message {
 	pub fun GetFirstOption(self, number: I64) -> ?CoapOption {
 		var i: I64 = 0
 		for i < self.options.Len() {
-			if self.options[i].number == number { return .Some(self.options[i]) }
+			if self.options[i].number == number {
+				return .Some(self.options[i])
+			}
 			i += 1
 		}
 		.None
@@ -170,7 +172,9 @@ def Message {
 
 	pub fun GetUriPath(self) -> String {
 		let segs = self.GetOptions(OptionNum.URI_PATH)
-		if segs.Len() == 0 { return "/" }
+		if segs.Len() == 0 {
+			return "/"
+		}
 		let sb = StringBuilder.New()
 		var i: I64 = 0
 		for i < segs.Len() {
@@ -185,7 +189,11 @@ def Message {
 
 	pub fun SetUriQuery(var self, query: String) {
 		self.RemoveOptions(OptionNum.URI_QUERY)
-		let q = if query.Len() > 0 && query.ByteAt(0) == b'?' { query.Slice(1, query.Len()) } else { query }
+		let q = if query.Len() > 0 && query.ByteAt(0) == b'?' {
+			query.Slice(1, query.Len())
+		} else {
+			query
+		}
 		let n = q.Len()
 		var pos: I64 = 0
 		for pos < n {
@@ -300,19 +308,25 @@ fun StableSortOptions(opts: List[CoapOption]) -> List[CoapOption] {
 }
 
 fun EncodeOptNibble(val: I64) -> I64 {
-	if val < 13 { return val }
-	if val < 269 { return 13 }
+	if val < 13 {
+		return val
+	}
+	if val < 269 {
+		return 13
+	}
 	14
 }
 
 fun AppendOptExtended(out: List[U8], val: I64) {
-	if val < 13 { return }
+	if val < 13 {
+		return
+	}
 	if val < 269 {
 		out.Push((val - 13) as U8)
 		return
 	}
 	let ext = val - 269
-	out.Push((ext >> 8 & 0xFF) as U8)
+	out.Push(((ext >> 8) & 0xFF) as U8)
 	out.Push((ext & 0xFF) as U8)
 }
 
@@ -328,11 +342,11 @@ pub fun Encode(msg: Message) -> List[U8] ! CoapError {
 
 	let estCap = 4 + tkl + msg.payload.Len() + msg.options.Len() * 4
 	let out = List[U8].WithCapacity(estCap)
-	let b0 = (VERSION as I64 << 6 | (msg.msgType.ToU8() as I64 & 0x03) << 4 | tkl & 0x0F) as U8
+	let b0 = (((VERSION as I64) << 6) | (((msg.msgType.ToU8() as I64) & 0x03) << 4) | (tkl & 0x0F)) as U8
 	out.Push(b0)
 	out.Push(msg.code.raw)
-	out.Push((msg.messageId as I64 >> 8 & 0xFF) as U8)
-	out.Push((msg.messageId as I64 & 0xFF) as U8)
+	out.Push((((msg.messageId as I64) >> 8) & 0xFF) as U8)
+	out.Push(((msg.messageId as I64) & 0xFF) as U8)
 
 	if tkl > 0 {
 		out.AppendSlice(msg.token.AsSlice())
@@ -356,7 +370,7 @@ pub fun Encode(msg: Message) -> List[U8] ! CoapError {
 		}
 		let dNib = EncodeOptNibble(delta)
 		let lNib = EncodeOptNibble(optLen)
-		out.Push((dNib << 4 | lNib) as U8)
+		out.Push(((dNib << 4) | lNib) as U8)
 		AppendOptExtended(out, delta)
 		AppendOptExtended(out, optLen)
 		if optLen > 0 {
@@ -375,7 +389,9 @@ pub fun Encode(msg: Message) -> List[U8] ! CoapError {
 }
 
 fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64) ! CoapError {
-	if nibble < 13 { return .Ok(.(nibble, pos)) }
+	if nibble < 13 {
+		return .Ok(.(nibble, pos))
+	}
 	if nibble == 13 {
 		if pos >= data.Len() {
 			return .Err(CoapError.New(.Protocol, "truncated 8-bit extended option field"))
@@ -403,12 +419,12 @@ pub fun Decode(data: List[U8]) -> Message ! CoapError {
 	}
 
 	let b0 = data[0] as I64
-	let ver = b0 >> 6 & 0x03
+	let ver = (b0 >> 6) & 0x03
 	if ver != VERSION as I64 {
 		return .Err(CoapError.New(.Protocol, "unsupported protocol version: " + ver.ToString()))
 	}
 
-	let msgType = match MsgType.FromU8((b0 >> 4 & 0x03) as U8) {
+	let msgType = match MsgType.FromU8(((b0 >> 4) & 0x03) as U8) {
 		.Some(t) => t
 		.None => return .Err(CoapError.New(.Protocol, "invalid message type"))
 	}
@@ -454,8 +470,8 @@ pub fun Decode(data: List[U8]) -> Message ! CoapError {
 			break
 		}
 		pos += 1
-		let dNib = hdr as I64 >> 4 & 0x0F
-		let lNib = hdr as I64 & 0x0F
+		let dNib = ((hdr as I64) >> 4) & 0x0F
+		let lNib = (hdr as I64) & 0x0F
 
 		let dPair = try DecodeOptExtended(data, pos, dNib)
 		let delta = dPair.0

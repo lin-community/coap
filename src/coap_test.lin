@@ -87,7 +87,10 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 	}
 	// Header: Ver=1(01), T=CON(00), TKL=0(0000) -> 0x40; Code=0.01; MID=0x7d34
 	// Option: Uri-Path(11): delta=11(0xB), len=11(0xB) -> 0xBB + "temperature"
-	let expectedReq: List[U8] = [0x40 as U8, 0x01 as U8, 0x7d as U8, 0x34 as U8, 0xbb as U8, b't', b'e', b'm', b'p', b'e', b'r', b'a', b't', b'u', b'r', b'e']
+	let expectedReq: List[U8] = [
+		0x40 as U8, 0x01 as U8, 0x7d as U8, 0x34 as U8, 0xbb as U8, b't', b'e', b'm', b'p', b'e',
+		b'r', b'a', b't', b'u', b'r', b'e',
+	]
 	t.Assert(BytesEqual(reqWire, expectedReq), "CON GET /temperature wire bytes mismatch")
 
 	let decReq = match Decode(reqWire) {
@@ -116,7 +119,10 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 		}
 	}
 	// Header: Ver=1(01), T=ACK(10), TKL=0 -> 0x60; Code=2.05(0x45); MID=0x7d34; 0xFF; "22.3 C"
-	let expectedResp: List[U8] = [0x60 as U8, 0x45 as U8, 0x7d as U8, 0x34 as U8, 0xff as U8, b'2', b'2', b'.', b'3', b' ', b'C']
+	let expectedResp: List[U8] = [
+		0x60 as U8, 0x45 as U8, 0x7d as U8, 0x34 as U8, 0xff as U8, b'2', b'2', b'.', b'3', b' ',
+		b'C',
+	]
 	t.Assert(BytesEqual(respWire, expectedResp), "ACK 2.05 wire bytes mismatch")
 
 	let decResp = match Decode(respWire) {
@@ -161,7 +167,10 @@ fun TestRfc7252WireVectors(t: ^testing.Test) {
 @Test
 fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	// Test boundary deltas & lengths: 0, 12, 13 (+1 byte), 268 (+1 byte max), 269 (+2 bytes min), 1000 (+2 bytes)
-	let tok: List[U8] = [0xde as U8, 0xad as U8, 0xbe as U8, 0xef as U8, 0x01 as U8, 0x02 as U8, 0x03 as U8, 0x04 as U8]
+	let tok: List[U8] = [
+		0xde as U8, 0xad as U8, 0xbe as U8, 0xef as U8, 0x01 as U8, 0x02 as U8, 0x03 as U8,
+		0x04 as U8,
+	]
 	var msg = Message.New(.Confirmable, MsgCode.POST, 0xabcd as U16)
 	msg.token = tok
 
@@ -179,7 +188,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	msg.AddUintOption(OptionNum.OBSERVE, 0 as U64) // zero-length uint
 	msg.AddUintOption(OptionNum.MAX_AGE, 60000 as U64)
 	msg.SetContentFormat(ContentFormat.JSON)
-	msg.SetPayloadString("{\"ok\":true}")
+	msg.SetPayloadString(#"{"ok":true}"#)
 
 	let wire = match Encode(msg) {
 		.Ok(w) => w
@@ -202,7 +211,7 @@ fun TestExtendedOptionDeltaLengthAndCanonicalSort(t: ^testing.Test) {
 	t.Equal(dec.code.raw, MsgCode.POST.raw)
 	t.Equal(dec.messageId, 0xabcd as U16)
 	t.Assert(BytesEqual(dec.token, tok), "8-byte token mismatch")
-	t.Equal(dec.PayloadString(), "{\"ok\":true}")
+	t.Equal(dec.PayloadString(), #"{"ok":true}"#)
 
 	// Verify stable sort preserved order of repeated Uri-Path & Uri-Query options
 	t.Equal(dec.GetUriPath(), "/v1/devices/42")
@@ -283,7 +292,10 @@ fun TestUintAndOptionHelpers(t: ^testing.Test) {
 	t.Equal(EncodeUint(0x123456 as U64).Len(), 3)
 	t.Equal(EncodeUint(0x12345678 as U64).Len(), 4)
 
-	let vals: List[U64] = [0 as U64, 1 as U64, 127 as U64, 255 as U64, 256 as U64, 65535 as U64, 0x01020304 as U64, 0x0102030405060708 as U64]
+	let vals: List[U64] = [
+		0 as U64, 1 as U64, 127 as U64, 255 as U64, 256 as U64, 65535 as U64, 0x01020304 as U64,
+		0x0102030405060708 as U64,
+	]
 	var i: I64 = 0
 	for i < vals.Len() {
 		let enc = EncodeUint(vals[i])
@@ -467,13 +479,18 @@ fun TestMalformedPacketsRejected(t: ^testing.Test) {
 	}
 
 	// 3. Invalid TKL = 9 (0x49)
-	let badTkl: List[U8] = [0x49 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8, 5 as U8, 6 as U8, 7 as U8, 8 as U8, 9 as U8]
+	let badTkl: List[U8] = [
+		0x49 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 1 as U8, 2 as U8, 3 as U8, 4 as U8, 5 as U8,
+		6 as U8, 7 as U8, 8 as U8, 9 as U8,
+	]
 	if let .Ok(_) = Decode(badTkl) {
 		t.Fail("TKL=9 must fail")
 	}
 
 	// 4. Truncated token (TKL=4 but only 2 token bytes)
-	let truncTok: List[U8] = [0x44 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xaa as U8, 0xbb as U8]
+	let truncTok: List[U8] = [
+		0x44 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xaa as U8, 0xbb as U8,
+	]
 	if let .Ok(_) = Decode(truncTok) {
 		t.Fail("truncated token must fail")
 	}
@@ -505,13 +522,17 @@ fun TestMalformedPacketsRejected(t: ^testing.Test) {
 	if let .Ok(_) = Decode(truncExt13) {
 		t.Fail("truncated 8-bit extended delta must fail")
 	}
-	let truncExt14: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0x0e as U8, 0x01 as U8]
+	let truncExt14: List[U8] = [
+		0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0x0e as U8, 0x01 as U8,
+	]
 	if let .Ok(_) = Decode(truncExt14) {
 		t.Fail("truncated 16-bit extended length must fail")
 	}
 
 	// 9. Option value truncated past end of packet
-	let truncOptVal: List[U8] = [0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xb5 as U8, b'a', b'b']
+	let truncOptVal: List[U8] = [
+		0x40 as U8, 0x01 as U8, 0x00 as U8, 0x01 as U8, 0xb5 as U8, b'a', b'b',
+	]
 	if let .Ok(_) = Decode(truncOptVal) {
 		t.Fail("truncated option value must fail")
 	}
@@ -568,7 +589,10 @@ fun TestByteHelpersRawBytesParityAndCloneIndependence(t: ^testing.Test) {
 	t.Equal(text.Len(), 256)
 	t.Assert(BytesEqual(StringToBytes(text), raw), "StringToBytes(BytesToString(all)) must equal input")
 	t.Assert(byteutil.EqualBytes(BytesOf(text), raw), "BytesToString must agree with bytes.ToStringBytes")
-	t.Assert(byteutil.EqualBytes(StringToBytes(text), byteutil.FromStringBytes(text)), "StringToBytes must agree with bytes.FromStringBytes")
+	t.Assert(
+		byteutil.EqualBytes(StringToBytes(text), byteutil.FromStringBytes(text)),
+		"StringToBytes must agree with bytes.FromStringBytes",
+	)
 
 	// Empty buffers and BytesEqual boundary semantics match bytes.EqualBytes.
 	let empty: List[U8] = []
@@ -711,7 +735,13 @@ fun TestUdpLoopbackClientAndServer(t: ^testing.Test) {
 	}
 
 	// 6. NON request -> NON response
-	let nonReq = Message.NewRequest(.NonConfirmable, MsgCode.GET, client.NextMessageId(), client.NextToken(), "/sensors/temp")
+	let nonReq = Message.NewRequest(
+		.NonConfirmable,
+		MsgCode.GET,
+		client.NextMessageId(),
+		client.NextToken(),
+		"/sensors/temp",
+	)
 	match client.Send(nonReq) {
 		.Ok(resp) => {
 			t.Assert(resp.msgType == .NonConfirmable, "expected NON response to NON request")
