@@ -1,7 +1,6 @@
 // CoAP message container, builders, canonical option sorting, and RFC 7252 binary encoder/decoder.
 
 import bytes as byteutil
-import core.bits
 
 /// An RFC 7252 CoAP message.
 pub struct Message {
@@ -289,8 +288,23 @@ def Message {
 	}
 }
 
+fun IsOptionsSorted(opts: List[CoapOption]) -> Bool {
+	let n = opts.Len()
+	var i: I64 = 1
+	for i < n {
+		if opts[i - 1].number > opts[i].number {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
 /// Stable insertion sort of options by ascending option number, preserving order of repeatable options.
 fun StableSortOptions(opts: List[CoapOption]) -> List[CoapOption] {
+	if IsOptionsSorted(opts) {
+		return opts
+	}
 	let sorted = List[CoapOption].WithCapacity(opts.Len())
 	var i: I64 = 0
 	for i < opts.Len() {
@@ -399,13 +413,10 @@ fun DecodeOptExtended(data: List[U8], pos: I64, nibble: I64) -> struct(I64, I64)
 		return .Ok(.(data[pos] as I64 + 13, pos + 1))
 	}
 	if nibble == 14 {
-		if pos + 1 >= data.Len() {
+		if pos < 0 || pos > data.Len() || data.Len() - pos < 2 {
 			return .Err(CoapError.New(.Protocol, "truncated 16-bit extended option field"))
 		}
-		let ext = match bits.ReadU16BE(data.AsSlice(), pos) {
-			.Some(v) => v as I64
-			.None => return .Err(CoapError.New(.Protocol, "truncated 16-bit extended option field"))
-		}
+		let ext = ((data[pos] as I64) << 8) | (data[pos + 1] as I64)
 		return .Ok(.(ext + 269, pos + 2))
 	}
 	.Err(CoapError.New(.Protocol, "reserved option nibble 15 in option header (RFC 7252 §3.1)"))
@@ -438,10 +449,7 @@ pub fun Decode(data: List[U8]) -> Message ! CoapError {
 	}
 
 	let code = MsgCode.FromByte(data[1])
-	let messageId = match bits.ReadU16BE(data.AsSlice(), 2) {
-		.Some(v) => v
-		.None => return .Err(CoapError.New(.Protocol, "packet truncated inside header"))
-	}
+	let messageId = ((data[2] as U16) << 8u16) | (data[3] as U16)
 
 	if code.IsEmpty() && (tkl > 0 || n > 4) {
 		return .Err(CoapError.New(.Protocol, "empty message (0.00) must be exactly 4 bytes (RFC 7252 §4.1)"))
@@ -481,7 +489,7 @@ pub fun Decode(data: List[U8]) -> Message ! CoapError {
 		let optLen = lPair.0
 		pos = lPair.1
 
-		if pos + optLen > n {
+		if optLen > n - pos {
 			return .Err(CoapError.New(.Protocol, "option value truncated past end of packet"))
 		}
 		optNum += delta
