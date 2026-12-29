@@ -1,7 +1,8 @@
 //! RFC 7252 CoAP UDP client and server built on `std.net.UdpSocket`.
 //!
-//! Available on all targets with `BuildTarget.HAS_NET`. Uses `std.net` v2 zero-copy
-//! `Slice[U8]` sends, IPv4/IPv6 `SocketAddr` addressing, and a reused receive buffer.
+//! Available on all targets with `BuildTarget.HAS_NET`. Uses `Lin 0.22.0-rc.1`
+//! `std.net.UdpSocket` batch `SendToBatch`/`RecvFromBatch`, zero-copy `Slice[U8]` sends,
+//! IPv4/IPv6 `SocketAddr` addressing, and reusable receive buffers.
 
 @file:When(BuildTarget.HAS_NET)
 
@@ -11,7 +12,32 @@ import std.time
 
 pub const DEFAULT_MAX_PACKET_SIZE: I64 = 4096
 
+/// Default batch size for `CoapServer.ServeBatch` / `CoapServer.Serve` high-throughput ingestion.
+pub const DEFAULT_BATCH_SIZE: I64 = 32
+
 const MAX_UDP_DATAGRAM: I64 = 65535
+const MAX_UDP_BATCH_SIZE: I64 = 64
+
+fun CoapBatchClamp(n: I64) -> I64 {
+	if n <= 0 {
+		return 1
+	}
+	if n > MAX_UDP_BATCH_SIZE {
+		return MAX_UDP_BATCH_SIZE
+	}
+	n
+}
+
+fun CoapPrepareBatchBufs(bufs: List[List[U8]], count: I64, cap: I64) {
+	for bufs.Len() < count {
+		bufs.Push(List[U8].WithCapacity(cap))
+	}
+	var i: I64 = 0
+	for i < count {
+		bufs[i].Clear()
+		i += 1
+	}
+}
 
 fun CoapRecvLimit(maxPacketSize: I64) -> I64 {
 	let requested = if maxPacketSize > 0 {
@@ -36,6 +62,8 @@ pub struct CoapClient {
 	config: TransmissionConfig
 	target: net.SocketAddr = net.SocketAddr.New(net.IpAddr.UnspecifiedV4(), 0u16)
 	recvBuf: List[U8] = []
+	batchBufs: List[List[U8]] = []
+	batchMeta: List[net.UdpRecvMeta] = []
 }
 
 fun CoapIoError(prefix: String, e: io.IoError) -> CoapError {
@@ -231,6 +259,158 @@ def CoapClient {
 		.Err(CoapError.New(.Internal, "receive loop terminated"))
 	}
 
+	/// Probes platform and kernel UDP acceleration capabilities (`batchSyscall`, `gso`, `gro`).
+	pub fun Capabilities(self) -> net.UdpCapabilities ! CoapError {
+		match self.sock.Capabilities() {
+			.Ok(c) => .Ok(c)
+			.Err(e) => .Err(CoapIoError("udp capabilities failed", e))
+		}
+	}
+
+	/// Encodes and transmits a burst of CoAP messages (e.g. `NON` sensor telemetry) in one
+	/// `SendToBatch` call without waiting for responses, returning the number of datagrams sent.
+	pub fun SendBatchNoWait(var self, msgs: Slice[Message]) -> I64 ! CoapError {
+		let total = msgs.Len()
+		if total == 0 {
+			return .Ok(0)
+		}
+		let wires = List[List[U8]].WithCapacity(total)
+		var i: I64 = 0
+		for i < total {
+			wires.Push(try Encode(msgs[i]))
+			i += 1
+		}
+		let dgrams = List[net.UdpDatagram].WithCapacity(total)
+		i = 0
+		for i < total {
+			dgrams.Push(net.UdpDatagram{ data: wires[i].AsSlice(); addr: self.target })
+			i += 1
+		}
+		var sent: I64 = 0
+		for sent < total {
+			match self.sock.SendToBatch(dgrams.AsSlice()[sent..total]) {
+				.Ok(n) => {
+					if n <= 0 {
+						break
+					}
+					sent += n
+				}
+				.Err(e) => {
+					if sent > 0 {
+						return .Ok(sent)
+					}
+					return .Err(CoapIoError("udp sendToBatch failed", e))
+				}
+			}
+		}
+		.Ok(sent)
+	}
+
+	/// Sends a batch of CoAP requests via `SendToBatch` and collects matching responses via
+	/// `RecvFromBatch` within `timeoutMs` milliseconds, returning results aligned with `msgs`.
+	///
+	/// Datagrams from unexpected sources are ignored; separate confirmable responses are
+	/// acknowledged automatically per RFC 7252 §5.2.2.
+	pub fun SendBatch(var self, msgs: Slice[Message], timeoutMs: I64) -> List[?Message] ! CoapError {
+		let total = msgs.Len()
+		let results = List[?Message].WithCapacity(total)
+		var i: I64 = 0
+		for i < total {
+			results.Push(.None)
+			i += 1
+		}
+		if total == 0 {
+			return .Ok(results)
+		}
+		_ = try self.SendBatchNoWait(msgs)
+
+		let waitMs = if timeoutMs > 0 {
+			timeoutMs
+		} else {
+			self.config.MinInitialTimeoutMs()
+		}
+		let deadline = time.Instant.Now()
+		let cap = CoapRecvLimit(self.maxPacketSize)
+		let batchSlots = CoapBatchClamp(total)
+		var remaining = total
+		defer {
+			self.sock.SetReadTimeout(time.Duration.Zero())
+		}
+
+		for remaining > 0 {
+			let elapsedMs = deadline.Elapsed().AsMillis()
+			if elapsedMs >= waitMs {
+				break
+			}
+			let remMs = waitMs - elapsedMs
+			self.sock.SetReadTimeout(time.Duration.FromMillis(if remMs > 1 { remMs } else { 1 }))
+			CoapPrepareBatchBufs(self.batchBufs, batchSlots, cap)
+			self.batchMeta.Clear()
+			let got = match self.sock.RecvFromBatch(self.batchBufs.AsSlice()[0..batchSlots], cap, self.batchMeta) {
+				.Ok(n) => n
+				.Err(e) => {
+					if e.kind == .TimedOut || e.kind == .WouldBlock {
+						break
+					}
+					return .Err(CoapIoError("udp recvFromBatch failed", e))
+				}
+			}
+			if got <= 0 {
+				break
+			}
+			let acks: List[List[U8]] = []
+			var j: I64 = 0
+			for j < got && j < self.batchMeta.Len() {
+				let meta = self.batchMeta[j]
+				if CoapSourceMatchesTarget(meta.from, self.target) {
+					if let .Ok(decoded) = Decode(self.batchBufs[j]) {
+						var k: I64 = 0
+						for k < total {
+							if results[k].IsNone() {
+								let req = msgs[k]
+								if decoded.msgType == .Reset && decoded.messageId == req.messageId {
+									results.Set(k, .Some(decoded))
+									remaining -= 1
+									break
+								}
+								if decoded.msgType == .Acknowledgement &&
+										decoded.code.IsEmpty() && decoded.messageId == req.messageId {
+									if req.code.IsEmpty() {
+										results.Set(k, .Some(decoded))
+										remaining -= 1
+									}
+									break
+								}
+								if BytesEqual(decoded.token, req.token) {
+									if decoded.msgType == .Confirmable {
+										if let .Ok(ackWire) = Encode(Message.NewAck(decoded)) {
+											acks.Push(ackWire)
+										}
+									}
+									results.Set(k, .Some(decoded))
+									remaining -= 1
+									break
+								}
+							}
+							k += 1
+						}
+					}
+				}
+				j += 1
+			}
+			if acks.Len() > 0 {
+				let ackDgrams = List[net.UdpDatagram].WithCapacity(acks.Len())
+				var ai: I64 = 0
+				for ai < acks.Len() {
+					ackDgrams.Push(net.UdpDatagram{ data: acks[ai].AsSlice(); addr: self.target })
+					ai += 1
+				}
+				_ = self.sock.SendToBatch(ackDgrams.AsSlice())
+			}
+		}
+		.Ok(results)
+	}
+
 	/// Sends a confirmable `GET` request to `path` and returns the server's response.
 
 	pub fun Get(var self, path: String) -> Message ! CoapError {
@@ -283,6 +463,9 @@ pub struct CoapServer {
 	sock: net.UdpSocket
 	pub maxPacketSize: I64
 	recvBuf: List[U8] = []
+	pub batchSize: I64 = DEFAULT_BATCH_SIZE
+	batchBufs: List[List[U8]] = []
+	batchMeta: List[net.UdpRecvMeta] = []
 }
 
 def CoapServer {
@@ -296,13 +479,33 @@ def CoapServer {
 		let ip = try CoapResolveFirst(host)
 		let sock = try CoapUdpBind(ip, port as U16)
 		let recvBuf = List[U8].WithCapacity(MAX_UDP_DATAGRAM)
-		.Ok(CoapServer{ sock: sock; maxPacketSize: DEFAULT_MAX_PACKET_SIZE; recvBuf: recvBuf })
+		.Ok(CoapServer{
+			sock: sock
+			maxPacketSize: DEFAULT_MAX_PACKET_SIZE
+			recvBuf: recvBuf
+			batchSize: DEFAULT_BATCH_SIZE
+			batchBufs: []
+			batchMeta: []
+		})
 	}
 
 	/// Returns the bound local UDP port.
 
 	pub fun Port(self) -> I64 {
 		self.sock.Port() as I64
+	}
+
+	/// Updates the receive timeout (`Duration.Zero()` disables timeout).
+	pub fun SetReadTimeout(var self, d: time.Duration) {
+		self.sock.SetReadTimeout(d)
+	}
+
+	/// Probes platform and kernel UDP acceleration capabilities (`batchSyscall`, `gso`, `gro`).
+	pub fun Capabilities(self) -> net.UdpCapabilities ! CoapError {
+		match self.sock.Capabilities() {
+			.Ok(c) => .Ok(c)
+			.Err(e) => .Err(CoapIoError("udp capabilities failed", e))
+		}
 	}
 
 	/// Receives and handles a single CoAP UDP datagram using `handler`.
@@ -347,11 +550,86 @@ def CoapServer {
 		.Ok(.())
 	}
 
-	/// Continuously serves incoming CoAP datagrams until the socket is closed or returns a fatal error.
+	/// Receives up to `maxBatch` CoAP datagrams via `RecvFromBatch`, invokes `handler` on each
+	/// decoded request, and transmits all generated responses (and RFC 7252 §4.2 RSTs for malformed
+	/// CON packets) in a single `SendToBatch` burst. Returns the number of decoded messages handled.
+	pub fun ServeBatch(var self, maxBatch: I64, handler: (Message) -> ?Message) -> I64 ! CoapError {
+		let count = CoapBatchClamp(maxBatch)
+		let cap = CoapRecvLimit(self.maxPacketSize)
+		CoapPrepareBatchBufs(self.batchBufs, count, cap)
+		self.batchMeta.Clear()
+		let got = match self.sock.RecvFromBatch(self.batchBufs.AsSlice()[0..count], cap, self.batchMeta) {
+			.Ok(n) => n
+			.Err(e) => return .Err(CoapIoError("udp recvFromBatch failed", e))
+		}
+		if got <= 0 {
+			return .Ok(0)
+		}
+		let replyWires = List[List[U8]].WithCapacity(got)
+		let replyAddrs = List[net.SocketAddr].WithCapacity(got)
+		var handled: I64 = 0
+		var i: I64 = 0
+		for i < got && i < self.batchMeta.Len() {
+			let pkt = self.batchBufs[i]
+			let from = self.batchMeta[i].from
+			match Decode(pkt) {
+				.Ok(req) => {
+					handled += 1
+					if let .Some(resp) = handler(req) {
+						if let .Ok(wire) = Encode(resp) {
+							replyWires.Push(wire)
+							replyAddrs.Push(from)
+						}
+					}
+				}
+				.Err(_) => {
+					// RFC 7252 §4.2: Reply with RST to malformed CON datagrams with a 4-byte header.
+					if pkt.Len() >= 4 {
+						let t = ((pkt[0] as I64) >> 4) & 0x03
+						if t == 0 {
+							let mid = (((pkt[2] as I64) << 8) | (pkt[3] as I64)) as U16
+							let rst = Message.New(.Reset, MsgCode.EMPTY, mid)
+							if let .Ok(rstWire) = Encode(rst) {
+								replyWires.Push(rstWire)
+								replyAddrs.Push(from)
+							}
+						}
+					}
+				}
+			}
+			i += 1
+		}
+		let totalOut = replyWires.Len()
+		if totalOut > 0 {
+			let dgrams = List[net.UdpDatagram].WithCapacity(totalOut)
+			var ri: I64 = 0
+			for ri < totalOut {
+				dgrams.Push(net.UdpDatagram{ data: replyWires[ri].AsSlice(); addr: replyAddrs[ri] })
+				ri += 1
+			}
+			var sent: I64 = 0
+			for sent < totalOut {
+				match self.sock.SendToBatch(dgrams.AsSlice()[sent..totalOut]) {
+					.Ok(n) => {
+						if n <= 0 {
+							break
+						}
+						sent += n
+					}
+					.Err(e) => return .Err(CoapIoError("udp sendToBatch failed", e))
+				}
+			}
+		}
+		.Ok(handled)
+	}
+
+	/// Continuously serves incoming CoAP datagrams in batches (`RecvFromBatch`/`SendToBatch`)
+	/// until the socket is closed or returns a fatal error.
 
 	pub fun Serve(var self, handler: (Message) -> ?Message) -> Unit ! CoapError {
+		let batch = CoapBatchClamp(self.batchSize)
 		for {
-			match self.ServeOne(handler) {
+			match self.ServeBatch(batch, handler) {
 				.Ok(_) => {}
 				.Err(e) => {
 					if e.kind == .Io || e.kind == .Timeout {

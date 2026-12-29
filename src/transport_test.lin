@@ -373,3 +373,119 @@ fun TestCoapServerRejectsZeroLengthAndMalformedDatagrams(t: ^testing.Test) {
 		.Err(e) => t.Fail("RST receive failed: " + e.ToString())
 	}
 }
+
+@Test
+fun TestCoapBatchSensorIngestionAndRoundTrip(t: ^testing.Test) {
+	var server = match CoapServer.Bind("127.0.0.1", 0) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("batch server bind failed: " + e.ToString())
+			return
+		}
+	}
+	server.SetReadTimeout(time.Duration.FromMillis(1500))
+	let port = server.Port()
+
+	var client = match CoapClient.Dial("127.0.0.1", port) {
+		.Ok(c) => c
+		.Err(e) => {
+			server.Close()
+			t.Fail("batch client dial failed: " + e.ToString())
+			return
+		}
+	}
+	defer {
+		client.Close()
+		server.Close()
+	}
+
+	// Probe Lin 0.22.0-rc.1 UDP batch capabilities.
+	t.Assert(server.Capabilities().IsOk(), "server Capabilities should succeed")
+	t.Assert(client.Capabilities().IsOk(), "client Capabilities should succeed")
+
+	let sensorCount: I64 = 24
+
+	// Phase 1: High-throughput fire-and-forget NON sensor ingestion via SendBatchNoWait -> ServeBatch.
+	let srvTask = spawn {
+		var srv = server
+		let stats: List[I64] = [0, 0]
+		var rounds: I64 = 0
+		for rounds < 64 && (stats[0] < sensorCount || stats[1] < sensorCount) {
+			match srv.ServeBatch(32, (req: Message) => {
+				if req.msgType == .NonConfirmable && req.code == MsgCode.POST &&
+						req.GetUriPath() == "/sensors/ingest" {
+					stats.Set(0, stats[0] + 1)
+					return Option[Message].None
+				}
+				if req.msgType == .Confirmable && req.code == MsgCode.GET && req.GetUriPath() == "/sensors/temp" {
+					stats.Set(1, stats[1] + 1)
+					return Option[Message].Some(Message.BuildTextResponse(req, MsgCode.CONTENT, "reading:" + req.PayloadString()))
+				}
+				Option[Message].Some(Message.BuildTextResponse(req, MsgCode.NOT_FOUND, "not found"))
+			}) {
+				.Ok(_) => {}
+				.Err(_) => break
+			}
+			rounds += 1
+		}
+		.(stats[0], stats[1])
+	}
+
+	let nonBurst = List[Message].WithCapacity(sensorCount)
+	var i: I64 = 0
+	for i < sensorCount {
+		var msg = Message.NewRequest(
+			.NonConfirmable,
+			MsgCode.POST,
+			client.NextMessageId(),
+			client.NextToken(),
+			"/sensors/ingest",
+		)
+		msg.SetContentFormat(ContentFormat.TEXT_PLAIN)
+		msg.SetPayloadString("sensor-" + i.ToString() + "=24.5")
+		nonBurst.Push(msg)
+		i += 1
+	}
+	match client.SendBatchNoWait(nonBurst.AsSlice()) {
+		.Ok(sent) => t.Equal(sent, sensorCount)
+		.Err(e) => t.Fail("SendBatchNoWait failed: " + e.ToString())
+	}
+
+	// Phase 2: Batch CON request/response round-trip via SendBatch -> ServeBatch.
+	let conBurst = List[Message].WithCapacity(sensorCount)
+	i = 0
+	for i < sensorCount {
+		var req = Message.NewRequest(
+			.Confirmable,
+			MsgCode.GET,
+			client.NextMessageId(),
+			client.NextToken(),
+			"/sensors/temp",
+		)
+		req.SetPayloadString("s" + i.ToString())
+		conBurst.Push(req)
+		i += 1
+	}
+	match client.SendBatch(conBurst.AsSlice(), 2000) {
+		.Ok(resps) => {
+			t.Equal(resps.Len(), sensorCount)
+			var k: I64 = 0
+			for k < sensorCount {
+				match resps[k] {
+					.Some(resp) => {
+						t.Assert(resp.msgType == .Acknowledgement, "expected ACK in batch response")
+						t.Equal(resp.code.raw, MsgCode.CONTENT.raw)
+						t.Equal(resp.PayloadString(), "reading:s" + k.ToString())
+					}
+					.None => t.Fail("missing batch response at index " + k.ToString())
+				}
+				k += 1
+			}
+		}
+		.Err(e) => t.Fail("SendBatch failed: " + e.ToString())
+	}
+
+	let counts = srvTask.Join()
+	t.Equal(counts.0, sensorCount)
+	t.Equal(counts.1, sensorCount)
+}
