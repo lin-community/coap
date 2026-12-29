@@ -1,0 +1,286 @@
+//! RFC 7641 Observe server registry & notification fanout, duplicate-MID
+//! deduplication state machine, and `CoapDatagramTransport` DIP trait.
+
+import bytes as byteutil
+
+/// RFC 7641 `Observe` option number (6).
+pub const OBSERVE_OPTION_NUM: I64 = 6
+/// RFC 7641 Observe register value (`0`).
+pub const OBSERVE_REGISTER: U64 = 0u64
+/// RFC 7641 Observe deregister value (`1`).
+pub const OBSERVE_DEREGISTER: U64 = 1u64
+/// 24-bit monotonic Observe sequence mask (`2^24 - 1`).
+pub const OBSERVE_SEQ_MASK: U64 = 0xFFFFFFu64
+/// Default RFC 7252 §4.8.2 `EXCHANGE_LIFETIME` (247 seconds) in milliseconds.
+pub const DEFAULT_DEDUP_WINDOW_MS: I64 = 247_000
+
+/// Dependency-inversion trait plugging DTLS, Noise, PSK, or plain UDP datagram
+/// transports beneath CoAP protocol logic.
+pub trait CoapDatagramTransport {
+	/// Sends `data` to opaque peer address string `peer`.
+	fun Send(var self, data: Slice[U8], peer: String) -> I64 ! CoapError
+
+	/// Receives one datagram into `buf` (up to `maxLen`), returning `(peer, bytesRead)`.
+	fun Recv(var self, buf: List[U8], maxLen: I64) -> struct(String, I64) ! CoapError
+
+	/// Closes the underlying datagram transport (idempotent).
+	fun Close(var self)
+}
+
+/// One registered RFC 7641 Observe subscription.
+pub struct ObserveEntry {
+	pub peer: String
+	pub path: String
+	pub token: List[U8]
+	pub lastSeq: U32
+	pub lastMessageId: U16
+	pub hasSentNotif: Bool
+}
+
+/// Bounded RFC 7641 Observe registry tracking `(peer, token)` subscriptions,
+/// generating 24-bit monotonic sequence numbers, and evicting observers on RST/deregister.
+pub struct ObserveRegistry {
+	maxObservers: I64
+	nextSeq: U64
+	entries: List[ObserveEntry]
+}
+
+fun TokenBytesEqual(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+def ObserveRegistry {
+	/// Creates an empty `ObserveRegistry` capped at `maxObservers` (`>= 1`).
+	pub fun New(maxObservers: I64) -> ObserveRegistry ! CoapError {
+		if maxObservers < 1 {
+			return .Err(CoapError.New(.InvalidInput, "maxObservers must be >= 1"))
+		}
+		.Ok(ObserveRegistry{ maxObservers: maxObservers; nextSeq: 1u64; entries: [] })
+	}
+
+	/// Advances and returns the next 24-bit monotonic Observe sequence number (`0..=0xFFFFFF`).
+	pub fun NextSequence(var self) -> U32 {
+		let cur = (self.nextSeq & OBSERVE_SEQ_MASK) as U32
+		self.nextSeq = self.nextSeq + 1u64 & OBSERVE_SEQ_MASK
+		cur
+	}
+
+	/// Registers or refreshes an observer `(peer, token)` on `path`.
+	/// Rejects invalid tokens (`> 8` bytes), empty peers, and registrations beyond `maxObservers`.
+	pub fun Register(var self, peer: String, path: String, token: List[U8]) -> Unit ! CoapError {
+		if peer.Len() == 0 {
+			return .Err(CoapError.New(.InvalidInput, "observer peer must not be empty"))
+		}
+		if token.Len() > MAX_TOKEN_LEN {
+			return .Err(CoapError.New(.LimitExceeded, "observe token exceeds 8 bytes"))
+		}
+		let normPath = if path.Len() == 0 { "/" } else { path }
+		var i: I64 = 0
+		for i < self.entries.Len() {
+			var e = self.entries[i]
+			if e.peer == peer && TokenBytesEqual(e.token, token) {
+				e.path = normPath
+				self.entries.Set(i, e)
+				return .Ok(.())
+			}
+			i += 1
+		}
+		if self.entries.Len() >= self.maxObservers {
+			return .Err(CoapError.New(.LimitExceeded, "observe registry full (maxObservers=" + self.maxObservers.ToString() + ")"))
+		}
+		self.entries.Push(ObserveEntry{
+			peer: peer
+			path: normPath
+			token: byteutil.CloneBytes(token)
+			lastSeq: 0u32
+			lastMessageId: 0u16
+			hasSentNotif: false
+		})
+		.Ok(.())
+	}
+
+	/// Removes an observer matching `(peer, token)`. Returns `true` if removed.
+	pub fun Deregister(var self, peer: String, token: List[U8]) -> Bool {
+		let kept: List[ObserveEntry] = []
+		var removed = false
+		for e in self.entries {
+			if e.peer == peer && TokenBytesEqual(e.token, token) {
+				removed = true
+			} else {
+				kept.Push(e)
+			}
+		}
+		self.entries = kept
+		removed
+	}
+
+	/// Removes all observers registered by `peer`. Returns the count evicted.
+	pub fun DeregisterPeer(var self, peer: String) -> I64 {
+		let kept: List[ObserveEntry] = []
+		var evicted: I64 = 0
+		for e in self.entries {
+			if e.peer == peer {
+				evicted += 1
+			} else {
+				kept.Push(e)
+			}
+		}
+		self.entries = kept
+		evicted
+	}
+
+	/// Evicts the observer matching `(peer, messageId)` when a `RST` is received (RFC 7641 §4.5).
+	pub fun HandleReset(var self, peer: String, messageId: U16) -> Bool {
+		let kept: List[ObserveEntry] = []
+		var evicted = false
+		for e in self.entries {
+			if e.peer == peer && e.hasSentNotif && e.lastMessageId == messageId {
+				evicted = true
+			} else {
+				kept.Push(e)
+			}
+		}
+		self.entries = kept
+		evicted
+	}
+
+	/// Total active observer count.
+	pub fun Count(self) -> I64 {
+		self.entries.Len()
+	}
+
+	/// Active observer count subscribed to `path`.
+	pub fun CountForPath(self, path: String) -> I64 {
+		let normPath = if path.Len() == 0 { "/" } else { path }
+		var n: I64 = 0
+		for e in self.entries {
+			if e.path == normPath {
+				n += 1
+			}
+		}
+		n
+	}
+
+	/// Builds RFC 7641 notification messages for all observers subscribed to `path`.
+	/// Each notification receives the same 24-bit monotonic sequence number, its
+	/// subscriber's token, and a caller-allocated message ID (tracked for RST eviction).
+	pub fun BuildNotifications(
+		var self,
+		path: String,
+		code: MsgCode,
+		contentFormat: U64,
+		payload: List[U8],
+		confirmable: Bool,
+		nextMsgId: () -> U16,
+	) -> List[struct(String, Message)] {
+		let normPath = if path.Len() == 0 { "/" } else { path }
+		let out: List[struct(String, Message)] = []
+		let seq = self.NextSequence()
+		let mType: MsgType = if confirmable {
+			.Confirmable
+		} else {
+			.NonConfirmable
+		}
+		var i: I64 = 0
+		for i < self.entries.Len() {
+			var e = self.entries[i]
+			if e.path == normPath {
+				let mid = nextMsgId()
+				var msg = Message.New(mType, code, mid)
+				msg.token = byteutil.CloneBytes(e.token)
+				msg.AddUintOption(OBSERVE_OPTION_NUM, seq as U64)
+				msg.SetContentFormat(contentFormat)
+				msg.SetPayload(payload)
+				e.lastSeq = seq
+				e.lastMessageId = mid
+				e.hasSentNotif = true
+				self.entries.Set(i, e)
+				out.Push(.(e.peer, msg))
+			}
+			i += 1
+		}
+		out
+	}
+
+	/// Returns the Observe sequence option value attached to `msg`, if present.
+	pub fun ExtractObserveOption(msg: Message) -> ?U64 {
+		match msg.GetFirstOption(OBSERVE_OPTION_NUM) {
+			.Some(opt) => match opt.AsUint() {
+				.Ok(v) => .Some(v)
+				.Err(_) => .None
+			}
+			.None => .None
+		}
+	}
+}
+
+struct MidEntry {
+	peer: String
+	messageId: U16
+	expiresAtMs: I64
+}
+
+/// Bounded duplicate-MID deduplication table (RFC 7252 §4.5).
+pub struct MidDedupCache {
+	maxEntries: I64
+	windowMs: I64
+	entries: List[MidEntry]
+}
+
+def MidDedupCache {
+	/// Creates a deduplication cache retaining up to `maxEntries` MIDs for `windowMs` ms.
+	pub fun New(maxEntries: I64, windowMs: I64) -> MidDedupCache ! CoapError {
+		if maxEntries < 1 {
+			return .Err(CoapError.New(.InvalidInput, "maxEntries must be >= 1"))
+		}
+		if windowMs < 1 {
+			return .Err(CoapError.New(.InvalidInput, "windowMs must be >= 1"))
+		}
+		.Ok(MidDedupCache{ maxEntries: maxEntries; windowMs: windowMs; entries: [] })
+	}
+
+	/// Returns `true` if `(peer, messageId)` was already seen within the active window.
+	/// Otherwise records it (evicting expired entries, or oldest if full) and returns `false`.
+	pub fun CheckAndRecord(var self, peer: String, messageId: U16, nowMs: I64) -> Bool {
+		let fresh: List[MidEntry] = []
+		var dup = false
+		for e in self.entries {
+			if e.expiresAtMs > nowMs {
+				if e.peer == peer && e.messageId == messageId {
+					dup = true
+				}
+				fresh.Push(e)
+			}
+		}
+		self.entries = fresh
+		if dup {
+			return true
+		}
+		if self.entries.Len() >= self.maxEntries {
+			let trimmed: List[MidEntry] = []
+			var i: I64 = 1
+			for i < self.entries.Len() {
+				trimmed.Push(self.entries[i])
+				i += 1
+			}
+			self.entries = trimmed
+		}
+		self.entries.Push(MidEntry{ peer: peer; messageId: messageId; expiresAtMs: nowMs + self.windowMs })
+		false
+	}
+
+	/// Returns the number of currently tracked MID entries.
+	pub fun Len(self) -> I64 {
+		self.entries.Len()
+	}
+}

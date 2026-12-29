@@ -1,0 +1,139 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct MockDatagramTransport {
+	sent: List[struct(String, List[U8])]
+	closed: Bool
+}
+
+def MockDatagramTransport: CoapDatagramTransport {
+	fun Send(var self, data: Slice[U8], peer: String) -> I64 ! CoapError {
+		let copy = List[U8].WithCapacity(data.Len())
+		copy.AppendSlice(data)
+		self.sent.Push(.(peer, copy))
+		.Ok(data.Len())
+	}
+
+	fun Recv(var self, buf: List[U8], maxLen: I64) -> struct(String, I64) ! CoapError {
+		_ = buf
+		_ = maxLen
+		.Err(CoapError.New(.Timeout, "mock empty"))
+	}
+
+	fun Close(var self) {
+		self.closed = true
+	}
+}
+
+@Test
+fun TestObserveRegistryLifecycleAndWrap(t: ^testing.Test) {
+	match ObserveRegistry.New(0) {
+		.Ok(_) => t.Fail("expected InvalidInput for maxObservers=0")
+		.Err(_) => {}
+	}
+	var reg = match ObserveRegistry.New(2) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match reg.Register("10.0.0.1:5683", "/temp", [1u8, 2u8]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match reg.Register("10.0.0.2:5683", "/temp", [3u8, 4u8]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	// Third distinct observer exceeds maxObservers cap
+	match reg.Register("10.0.0.3:5683", "/temp", [5u8]) {
+		.Ok(_) => t.Fail("expected LimitExceeded when registry full")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	// Refresh existing observer succeeds even when full
+	match reg.Register("10.0.0.1:5683", "/temp", [1u8, 2u8]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Equal(reg.Count(), 2)
+	t.Equal(reg.CountForPath("/temp"), 2)
+
+	let midCounter = box (100 as I64)
+	let notifs = reg.BuildNotifications(
+		"/temp",
+		MsgCode.CONTENT,
+		ContentFormat.TEXT_PLAIN,
+		StringToBytes("22.5"),
+		false,
+	) { =>
+		*midCounter += 1
+		*midCounter as U16
+	}
+	t.Equal(notifs.Len(), 2)
+	let seq1 = ObserveRegistry.ExtractObserveOption(notifs[0].1) ?? 999u64
+	t.Equal(seq1, 1u64)
+	// Wire round-trip preserves Observe option and payload
+	let wire = match Encode(notifs[0].1) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let dec = match Decode(wire) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(dec.PayloadString(), "22.5")
+	t.Equal(ObserveRegistry.ExtractObserveOption(dec) ?? 0u64, seq1)
+
+	// RST from peer 10.0.0.1 matching its last notified MID evicts it
+	t.Assert(reg.HandleReset("10.0.0.1:5683", 101u16), "expected RST eviction")
+	t.Equal(reg.Count(), 1)
+	t.Assert(!reg.HandleReset("10.0.0.1:5683", 101u16), "double RST returns false")
+	// Deregister second observer
+	t.Assert(reg.Deregister("10.0.0.2:5683", [3u8, 4u8]), "expected deregister true")
+	t.Equal(reg.Count(), 0)
+
+	// 24-bit monotonic sequence wraparound check
+	reg.nextSeq = 0xFFFFFFu64
+	t.Equal(reg.NextSequence(), 0xFFFFFFu32)
+	t.Equal(reg.NextSequence(), 0u32)
+	t.Equal(reg.NextSequence(), 1u32)
+}
+
+@Test
+fun TestMidDedupCacheAndDatagramTransport(t: ^testing.Test) {
+	var dedup = match MidDedupCache.New(2, 1000) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(!dedup.CheckAndRecord("p1", 10u16, 100), "first sight is fresh")
+	t.Assert(dedup.CheckAndRecord("p1", 10u16, 500), "same MID within window is dup")
+	t.Assert(!dedup.CheckAndRecord("p1", 10u16, 1200), "expired MID is fresh again")
+	t.Assert(!dedup.CheckAndRecord("p2", 11u16, 1201), "second entry fits")
+	t.Assert(!dedup.CheckAndRecord("p3", 12u16, 1202), "third entry evicts oldest")
+	t.Equal(dedup.Len(), 2)
+
+	// DIP trait test
+	var tr = MockDatagramTransport{ sent: []; closed: false }
+	let n = match tr.Send(b"hello", "127.0.0.1:5683") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(n, 5)
+	t.Equal(tr.sent.Len(), 1)
+	tr.Close()
+	t.Assert(tr.closed)
+}
