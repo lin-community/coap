@@ -22,7 +22,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.2.1"
+"lin-community/coap" = "0.2.3"
 ```
 
 ```bash
@@ -81,6 +81,18 @@ pub fun Main() -> I64 {
 	0
 }
 ```
+
+## Benchmarks
+
+Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0-rc.1` (`lin bench . --samples 5 --time 200ms`):
+
+| Benchmark | `0.2.2` | `0.2.3` | Speedup | Alloc / Heap (`0.2.3`) |
+|---|---|---|---|---|
+| `BenchCoapEncode` | `1.0 us` (`432 B / 5a`) | `603.6 ns` | **1.66x** | `161 B / 2a` (`2.7x` less heap) |
+| `BenchCoapEncode1KB` | `842.6 ns` (`1.13 GB/s`, `4.0 KB / 3a`) | `555.2 ns` (`1.72 GB/s`) | **1.52x** | `1.3 KB / 2a` (`3.1x` less heap) |
+| `BenchCoapDecode` | `2.3 us` (`45.7 MB/s`, `802 B / 19a`) | `2.1 us` (`50.2 MB/s`) | **1.10x** | `722 B / 18a` |
+| `BenchCoapDecode1KB` | `1.9 us` (`508.7 MB/s`, `1.5 KB / 14a`) | `1.6 us` (`605.8 MB/s`) | **1.19x** | `1.5 KB / 14a` |
+| `BenchCoapDecodeMalformed` | `34.4 ns` (`0 B / 0a`) | `31.6 ns` | **1.09x** | `0 B / 0a` |
 
 ## License
 

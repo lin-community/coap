@@ -45,18 +45,9 @@ pub struct ObserveRegistry {
 	entries: List[ObserveEntry]
 }
 
+@Inline
 fun TokenBytesEqual(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() {
-		return false
-	}
-	var i: I64 = 0
-	for i < a.Len() {
-		if a[i] != b[i] {
-			return false
-		}
-		i += 1
-	}
-	true
+	a.AsSlice() == b.AsSlice()
 }
 
 def ObserveRegistry {
@@ -111,46 +102,73 @@ def ObserveRegistry {
 
 	/// Removes an observer matching `(peer, token)`. Returns `true` if removed.
 	pub fun Deregister(var self, peer: String, token: List[U8]) -> Bool {
-		let kept: List[ObserveEntry] = []
+		let n = self.entries.Len()
+		var writeIdx: I64 = 0
 		var removed = false
-		for e in self.entries {
+		var i: I64 = 0
+		for i < n {
+			let e = self.entries[i]
 			if e.peer == peer && TokenBytesEqual(e.token, token) {
 				removed = true
 			} else {
-				kept.Push(e)
+				if writeIdx != i {
+					self.entries.Set(writeIdx, e)
+				}
+				writeIdx += 1
 			}
+			i += 1
 		}
-		self.entries = kept
+		for self.entries.Len() > writeIdx {
+			_ = self.entries.Pop()
+		}
 		removed
 	}
 
 	/// Removes all observers registered by `peer`. Returns the count evicted.
 	pub fun DeregisterPeer(var self, peer: String) -> I64 {
-		let kept: List[ObserveEntry] = []
+		let n = self.entries.Len()
+		var writeIdx: I64 = 0
 		var evicted: I64 = 0
-		for e in self.entries {
+		var i: I64 = 0
+		for i < n {
+			let e = self.entries[i]
 			if e.peer == peer {
 				evicted += 1
 			} else {
-				kept.Push(e)
+				if writeIdx != i {
+					self.entries.Set(writeIdx, e)
+				}
+				writeIdx += 1
 			}
+			i += 1
 		}
-		self.entries = kept
+		for self.entries.Len() > writeIdx {
+			_ = self.entries.Pop()
+		}
 		evicted
 	}
 
 	/// Evicts the observer matching `(peer, messageId)` when a `RST` is received (RFC 7641 §4.5).
 	pub fun HandleReset(var self, peer: String, messageId: U16) -> Bool {
-		let kept: List[ObserveEntry] = []
+		let n = self.entries.Len()
+		var writeIdx: I64 = 0
 		var evicted = false
-		for e in self.entries {
+		var i: I64 = 0
+		for i < n {
+			let e = self.entries[i]
 			if e.peer == peer && e.hasSentNotif && e.lastMessageId == messageId {
 				evicted = true
 			} else {
-				kept.Push(e)
+				if writeIdx != i {
+					self.entries.Set(writeIdx, e)
+				}
+				writeIdx += 1
 			}
+			i += 1
 		}
-		self.entries = kept
+		for self.entries.Len() > writeIdx {
+			_ = self.entries.Pop()
+		}
 		evicted
 	}
 
@@ -252,30 +270,41 @@ def MidDedupCache {
 	/// Returns `true` if `(peer, messageId)` was already seen within the active window.
 	/// Otherwise records it (evicting expired entries, or oldest if full) and returns `false`.
 	pub fun CheckAndRecord(var self, peer: String, messageId: U16, nowMs: I64) -> Bool {
-		let fresh: List[MidEntry] = []
+		let n = self.entries.Len()
+		var writeIdx: I64 = 0
 		var dup = false
-		for e in self.entries {
+		var i: I64 = 0
+		for i < n {
+			let e = self.entries[i]
 			if e.expiresAtMs > nowMs {
 				if e.peer == peer && e.messageId == messageId {
 					dup = true
 				}
-				fresh.Push(e)
+				if writeIdx != i {
+					self.entries.Set(writeIdx, e)
+				}
+				writeIdx += 1
 			}
+			i += 1
 		}
-		self.entries = fresh
+		for self.entries.Len() > writeIdx {
+			_ = self.entries.Pop()
+		}
 		if dup {
 			return true
 		}
-		if self.entries.Len() >= self.maxEntries {
-			let trimmed: List[MidEntry] = []
-			var i: I64 = 1
-			for i < self.entries.Len() {
-				trimmed.Push(self.entries[i])
-				i += 1
+		let entry = MidEntry{ peer: peer; messageId: messageId; expiresAtMs: nowMs + self.windowMs }
+		let curLen = self.entries.Len()
+		if curLen >= self.maxEntries {
+			var k: I64 = 1
+			for k < curLen {
+				self.entries.Set(k - 1, self.entries[k])
+				k += 1
 			}
-			self.entries = trimmed
+			self.entries.Set(curLen - 1, entry)
+			return false
 		}
-		self.entries.Push(MidEntry{ peer: peer; messageId: messageId; expiresAtMs: nowMs + self.windowMs })
+		self.entries.Push(entry)
 		false
 	}
 

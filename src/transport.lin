@@ -526,11 +526,12 @@ def CoapServer {
 				if self.recvBuf.Len() >= 4 {
 					let t = ((self.recvBuf[0] as I64) >> 4) & 0x03
 					if t == 0 {
-						let mid = (((self.recvBuf[2] as I64) << 8) | (self.recvBuf[3] as I64)) as U16
-						let rst = Message.New(.Reset, MsgCode.EMPTY, mid)
-						if let .Ok(rstWire) = Encode(rst) {
-							_ = self.sock.SendTo(rstWire.AsSlice(), meta.from)
-						}
+						var rst = Array[U8, 4].Zero()
+						rst[0] = 0x70 as U8
+						rst[1] = 0x00 as U8
+						rst[2] = self.recvBuf[2]
+						rst[3] = self.recvBuf[3]
+						_ = self.sock.SendTo(rst.AsSlice(), meta.from)
 					}
 				}
 				return .Err(e)

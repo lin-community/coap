@@ -42,7 +42,7 @@ def MsgType {
 	}
 
 	/// Encodes this message type into its 2-bit wire value (`0..3`).
-
+	@Inline
 	pub fun ToU8(self) -> U8 {
 		match self {
 			.Confirmable => 0 as U8
@@ -118,6 +118,7 @@ def MsgCode {
 	// Server Error 5.xx Response Codes (Class 5)
 
 	/// Constructs a `MsgCode` from a 3-bit `class` (`0..7`) and 5-bit `detail` (`0..31`).
+	@Inline
 	pub fun New(class: I64, detail: I64) -> MsgCode {
 		let c = class & 0x07
 		let d = detail & 0x1F
@@ -125,56 +126,56 @@ def MsgCode {
 	}
 
 	/// Wraps a raw wire byte as a `MsgCode`.
-
+	@Inline
 	pub fun FromByte(raw: U8) -> MsgCode {
 		MsgCode{ raw: raw }
 	}
 
 	/// Returns the 3-bit code class (`0..7`).
-
+	@Inline
 	pub fun CodeClass(self) -> I64 {
 		((self.raw as I64) >> 5) & 0x07
 	}
 
 	/// Returns the 5-bit code detail (`0..31`).
-
+	@Inline
 	pub fun CodeDetail(self) -> I64 {
 		(self.raw as I64) & 0x1F
 	}
 
 	/// Returns `true` if this is the Empty message code (`0.00`).
-
+	@Inline
 	pub fun IsEmpty(self) -> Bool {
 		self.raw == 0 as U8
 	}
 
 	/// Returns `true` if this is a request method code (`0.01..0.31`).
-
+	@Inline
 	pub fun IsRequest(self) -> Bool {
 		self.CodeClass() == 0 && self.CodeDetail() > 0
 	}
 
 	/// Returns `true` if this is a response code (class 2, 4, or 5).
-
+	@Inline
 	pub fun IsResponse(self) -> Bool {
 		let c = self.CodeClass()
 		c == 2 || c == 4 || c == 5
 	}
 
 	/// Returns `true` if this is a `2.xx` Success response code.
-
+	@Inline
 	pub fun IsSuccess(self) -> Bool {
 		self.CodeClass() == 2
 	}
 
 	/// Returns `true` if this is a `4.xx` Client Error response code.
-
+	@Inline
 	pub fun IsClientError(self) -> Bool {
 		self.CodeClass() == 4
 	}
 
 	/// Returns `true` if this is a `5.xx` Server Error response code.
-
+	@Inline
 	pub fun IsServerError(self) -> Bool {
 		self.CodeClass() == 5
 	}
@@ -290,6 +291,7 @@ def ContentFormat {
 }
 
 /// Returns `true` if two byte slices have identical length and contents.
+@Inline
 pub fun BytesEqual(a: List[U8], b: List[U8]) -> Bool {
 	a.AsSlice() == b.AsSlice()
 }

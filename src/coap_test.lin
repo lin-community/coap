@@ -561,6 +561,111 @@ fun TestMalformedPacketsRejected(t: ^testing.Test) {
 }
 
 @Test
+fun TestCodecFastPathsLargeOptionsAndInPlaceCompaction(t: ^testing.Test) {
+	// 1. Zero-option packet with token + payload (Encode optCount==0 + Decode option-less payload fast path)
+	var noOpts = Message.New(.Acknowledgement, MsgCode.CONTENT, 0x2233 as U16)
+	noOpts.token = [0xaa as U8, 0xbb as U8, 0xcc as U8]
+	noOpts.SetPayloadString("direct-body")
+	let noOptsWire = match Encode(noOpts) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail("encode zero-option packet failed: " + e.ToString())
+			return
+		}
+	}
+	let decNoOpts = match Decode(noOptsWire) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("decode zero-option packet failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(decNoOpts.options.Len(), 0)
+	t.Assert(BytesEqual(decNoOpts.token, noOpts.token), "zero-option token mismatch")
+	t.Equal(decNoOpts.PayloadString(), "direct-body")
+
+	// 2. Sorted options exceeding 256-byte staging buffer (EncodeLargeOptions sorted path)
+	var largeSorted = Message.New(.Confirmable, MsgCode.PUT, 0x3344 as U16)
+	largeSorted.AddOption(CoapOption.Bytes(11, RepeatByte(b'a', 150)))
+	largeSorted.AddOption(CoapOption.Bytes(11, RepeatByte(b'b', 150)))
+	largeSorted.SetPayloadString("tail")
+	let largeSortedWire = match Encode(largeSorted) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail("encode large sorted options failed: " + e.ToString())
+			return
+		}
+	}
+	let decLargeSorted = match Decode(largeSortedWire) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("decode large sorted options failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(decLargeSorted.options.Len(), 2)
+	t.Equal(decLargeSorted.options[0].value.Len(), 150)
+	t.Equal(decLargeSorted.options[1].value.Len(), 150)
+	t.Equal(decLargeSorted.options[0].value[0], b'a')
+	t.Equal(decLargeSorted.options[1].value[0], b'b')
+	t.Equal(decLargeSorted.PayloadString(), "tail")
+
+	// 3. >16 unsorted options (heap index sort fallback + stability of equal option numbers)
+	var manyUnsorted = Message.New(.NonConfirmable, MsgCode.POST, 0x4455 as U16)
+	var k: I64 = 0
+	for k < 10 {
+		manyUnsorted.AddStringOption(OptionNum.URI_QUERY, "q" + k.ToString())
+		manyUnsorted.AddStringOption(OptionNum.URI_PATH, "p" + k.ToString())
+		k += 1
+	}
+	manyUnsorted.AddOption(CoapOption.Empty(OptionNum.OBSERVE))
+	manyUnsorted.SetContentFormat(ContentFormat.CBOR)
+	let manyWire = match Encode(manyUnsorted) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Fail("encode >16 unsorted options failed: " + e.ToString())
+			return
+		}
+	}
+	let decMany = match Decode(manyWire) {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Fail("decode >16 unsorted options failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(decMany.options.Len(), 22)
+	t.Equal(decMany.GetUriPath(), "/p0/p1/p2/p3/p4/p5/p6/p7/p8/p9")
+	let qs = decMany.GetUriQuery()
+	t.Equal(qs.Len(), 10)
+	t.Equal(qs[0], "q0")
+	t.Equal(qs[9], "q9")
+	t.Assert(decMany.GetContentFormat() == .Some(ContentFormat.CBOR), "expected CBOR Content-Format")
+
+	// 4. Negative option number after valid options still returns InvalidInput
+	var negAfter = Message.New(.Confirmable, MsgCode.GET, 0x5566 as U16)
+	negAfter.AddStringOption(OptionNum.URI_PATH, "ok")
+	negAfter.AddOption(CoapOption.Empty(-5))
+	match Encode(negAfter) {
+		.Ok(_) => t.Fail("negative option after valid option must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidInput, "expected InvalidInput for trailing negative option")
+	}
+
+	// 5. In-place RemoveOptions compaction preserves remaining options and order
+	var comp = Message.New(.Confirmable, MsgCode.GET, 0x6677 as U16)
+	comp.RemoveOptions(OptionNum.URI_PATH) // no-op on empty
+	comp.SetUriPath("/a/b")
+	comp.SetUriQuery("x=1&y=2")
+	comp.SetContentFormat(ContentFormat.JSON)
+	comp.RemoveOptions(OptionNum.ETAG) // no-op when absent
+	t.Equal(comp.options.Len(), 5)
+	comp.RemoveOptions(OptionNum.URI_PATH)
+	t.Equal(comp.GetUriPath(), "/")
+	t.Equal(comp.GetUriQuery().Len(), 2)
+	t.Assert(comp.GetContentFormat() == .Some(ContentFormat.JSON), "Content-Format preserved after RemoveOptions")
+}
+
+@Test
 fun TestCoapErrorTraits(t: ^testing.Test) {
 	let e1 = CoapError.New(.InvalidInput, "bad port")
 	let e2 = CoapError.New(.InvalidInput, "bad port")

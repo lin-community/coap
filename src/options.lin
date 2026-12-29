@@ -14,35 +14,36 @@ pub fun BytesToString(bytes: List[U8]) -> String {
 
 /// Encodes an unsigned integer using RFC 7252 §3.2 variable-length big-endian representation (`0` -> empty).
 pub fun EncodeUint(v: U64) -> List[U8] {
-	let out: List[U8] = []
 	if v == 0 as U64 {
-		return out
+		let empty: List[U8] = []
+		return empty
 	}
-	var tmp = Array[U8, 8].Zero()
-	var count: I64 = 0
-	var cur = v
-	for cur > 0 as U64 {
-		tmp[count] = (cur & (0xFF as U64)) as U8
-		cur = cur >> (8 as U64)
+	var count: I64 = 1
+	var tmp = v >> (8 as U64)
+	for tmp > 0 as U64 {
 		count += 1
+		tmp = tmp >> (8 as U64)
 	}
-	var i = count - 1
-	for i >= 0 {
-		out.Push(tmp[i])
-		i -= 1
+	let out = List[U8].WithCapacity(count)
+	var shift = (count - 1) * 8
+	for shift >= 0 {
+		out.Push(((v >> (shift as U64)) & (0xFF as U64)) as U8)
+		shift -= 8
 	}
 	out
 }
 
 /// Decodes an RFC 7252 §3.2 variable-length big-endian unsigned integer (`0..8` bytes).
 pub fun DecodeUint(bytes: List[U8]) -> U64 ! CoapError {
-	if bytes.Len() > 8 {
+	let s = bytes.AsSlice()
+	let n = s.Len()
+	if n > 8 {
 		return .Err(CoapError.New(.LimitExceeded, "uint option value exceeds 8 bytes"))
 	}
 	var acc: U64 = 0 as U64
 	var i: I64 = 0
-	for i < bytes.Len() {
-		acc = (acc << (8 as U64)) | (bytes[i] as U64)
+	for i < n {
+		acc = (acc << (8 as U64)) | (s[i] as U64)
 		i += 1
 	}
 	.Ok(acc)
@@ -92,19 +93,19 @@ def CoapOption {
 	}
 
 	/// Returns `true` if this option is Critical (RFC 7252 §5.4.1, LSB = 1).
-
+	@Inline
 	pub fun IsCritical(self) -> Bool {
 		(self.number & 1) != 0
 	}
 
 	/// Returns `true` if this option is UnSafe to forward by proxies (RFC 7252 §5.4.2, bit 1 = 1).
-
+	@Inline
 	pub fun IsUnsafe(self) -> Bool {
 		(self.number & 2) != 0
 	}
 
 	/// Returns `true` if this option is NoCacheKey (RFC 7252 §5.4.2, `(num & 0x1E) == 0x1C`).
-
+	@Inline
 	pub fun IsNoCacheKey(self) -> Bool {
 		(self.number & 0x1E) == 0x1C
 	}
@@ -140,7 +141,7 @@ def BlockOption {
 	}
 
 	/// Returns the block payload size in bytes (`2^(szx + 4)`).
-
+	@Inline
 	pub fun BlockSize(self) -> I64 {
 		1 << (self.szx as I64 + 4)
 	}
