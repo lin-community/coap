@@ -1,6 +1,8 @@
 # coap
 
-Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959 Block1/Block2 option support, and `std.net` UDP client/server for the [Lin](https://github.com/linlang-dev/lin) programming language.
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959 Block1/Block2 option support, RFC 7641 Observe registry, and `std.net` UDP client/server for the [Lin](https://github.com/linlang-dev/lin) programming language (`>=0.22.0`).
 
 ## Features
 
@@ -11,6 +13,8 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
   - RFC 7252 §3.1 4-bit, 8-bit (`+13`), and 16-bit (`+269`) extended option delta and length encoding/decoding with stable canonical sorting of options and RFC 7252 §3.2 variable-length unsigned integer helpers.
   - Strict RFC 7252 §3 & §4.1 packet validation (version, token length `0..8`, empty message invariants, reserved option nibble `15`, and `0xFF` payload marker with non-empty payload).
 - **RFC 7959 Block-Wise Transfer (`BlockOption`)**: Full `Block1` and `Block2` encoding/decoding (`16..1024` byte block sizes, 20-bit block numbers, `M` bit, and reserved `SZX=7` rejection).
+- **RFC 7641 Observe, Deduplication & Transport DIP (`src/observe.lin`)**: `ObserveRegistry` (`Register`, `Deregister`, `DeregisterPeer`, `HandleReset`, `Count`, `CountForPath`, `NextSequence`, `BuildNotifications`, `ExtractObserveOption`), `MidDedupCache` (`DEFAULT_DEDUP_WINDOW_MS = 247_000`, `CheckAndRecord`, `Len`), and the `CoapDatagramTransport` trait for plugging custom DTLS/Noise/PSK or plain UDP transports beneath CoAP logic.
+- **Retransmission Backoff (`src/retransmit.lin`)**: `TransmissionConfig` and `RetransmitTracker` for exponential RFC 7252 confirmable retransmission scheduling.
 - **Ergonomic Builders**: `SetUriPath`, `GetUriPath`, `SetUriQuery`, `GetUriQuery`, `SetContentFormat`, `GetContentFormat`, `NewAck`, `NewReset`, `BuildResponse`, and `BuildTextResponse`.
 - **UDP Client & Server (`@When(BuildTarget.HAS_NET)`)**: `CoapClient` (`Dial`, `Send`, `Get`, `Post`, `Put`, `Delete`) and lightweight `CoapServer` (`Bind`, `ServeOne`, `Serve`) built on `std.net.UdpSocket`. Supports IPv4 and IPv6 endpoints (`"127.0.0.1"`, `"::1"`, resolvable hostnames), sends directly from `Slice[U8]` without `String` round-trips, and reuses a preallocated 65535-byte receive buffer (cleared before every datagram) across receives.
 
@@ -18,7 +22,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.2.0"
+"lin-community/coap" = "0.2.1"
 ```
 
 ```bash
