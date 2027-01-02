@@ -1,0 +1,386 @@
+// RFC 7252 CoAP binary encoder with canonical stable option sorting and stack staging.
+
+const STACK_OPT_SORT_LIMIT: I64 = 16
+const STACK_STAGE_BUF_SIZE: I64 = 256
+
+@Inline
+@NoGC
+fun OptExtSize(val: I64) -> I64 {
+	if val < 13 {
+		return 0
+	}
+	if val < 269 {
+		return 1
+	}
+	2
+}
+
+@Inline
+@NoGC
+fun WriteSliceIntoStage(var buf: Array[U8, 256], pos: I64, src: Slice[U8]) -> I64 {
+	let n = src.Len()
+	var i: I64 = 0
+	for i < n {
+		buf[pos + i] = src[i]
+		i += 1
+	}
+	pos + n
+}
+
+@Inline
+@NoGC
+fun WriteOptionIntoStage(var buf: Array[U8, 256], startPos: I64, delta: I64, val: Slice[U8]) -> I64 {
+	var pos = startPos
+	let optLen = val.Len()
+	if delta < 13 && optLen < 13 {
+		buf[pos] = ((delta << 4) | optLen) as U8
+		pos += 1
+	} else {
+		let dNib = if delta < 13 {
+			delta
+		} else if delta < 269 {
+			13
+		} else {
+			14
+		}
+		let lNib = if optLen < 13 {
+			optLen
+		} else if optLen < 269 {
+			13
+		} else {
+			14
+		}
+		buf[pos] = ((dNib << 4) | lNib) as U8
+		pos += 1
+		if dNib == 13 {
+			buf[pos] = (delta - 13) as U8
+			pos += 1
+		} else if dNib == 14 {
+			let ext = delta - 269
+			buf[pos] = ((ext >> 8) & 0xFF) as U8
+			buf[pos + 1] = (ext & 0xFF) as U8
+			pos += 2
+		}
+		if lNib == 13 {
+			buf[pos] = (optLen - 13) as U8
+			pos += 1
+		} else if lNib == 14 {
+			let ext = optLen - 269
+			buf[pos] = ((ext >> 8) & 0xFF) as U8
+			buf[pos + 1] = (ext & 0xFF) as U8
+			pos += 2
+		}
+	}
+	WriteSliceIntoStage(var buf, pos, val)
+}
+
+@Inline
+fun AppendOptionWire(out: List[U8], delta: I64, value: List[U8]) {
+	let optLen = value.Len()
+	if delta < 13 && optLen < 13 {
+		out.Push(((delta << 4) | optLen) as U8)
+	} else {
+		let dNib = if delta < 13 {
+			delta
+		} else if delta < 269 {
+			13
+		} else {
+			14
+		}
+		let lNib = if optLen < 13 {
+			optLen
+		} else if optLen < 269 {
+			13
+		} else {
+			14
+		}
+		out.Push(((dNib << 4) | lNib) as U8)
+		if dNib == 13 {
+			out.Push((delta - 13) as U8)
+		} else if dNib == 14 {
+			let ext = delta - 269
+			out.Push(((ext >> 8) & 0xFF) as U8)
+			out.Push((ext & 0xFF) as U8)
+		}
+		if lNib == 13 {
+			out.Push((optLen - 13) as U8)
+		} else if lNib == 14 {
+			let ext = optLen - 269
+			out.Push(((ext >> 8) & 0xFF) as U8)
+			out.Push((ext & 0xFF) as U8)
+		}
+	}
+	if optLen > 0 {
+		out.AppendSlice(value.AsSlice())
+	}
+}
+
+fun EncodeLargeOptions(
+	b0: U8,
+	codeRaw: U8,
+	midHi: U8,
+	midLo: U8,
+	tokSlice: Slice[U8],
+	opts: Slice[CoapOption],
+	order: Slice[I64],
+	useOrder: Bool,
+	paySlice: Slice[U8],
+) -> List[U8] ! CoapError {
+	let tkl = tokSlice.Len()
+	let optCount = opts.Len()
+	let payLen = paySlice.Len()
+	let payBytes = if payLen > 0 { 1 + payLen } else { 0 }
+	var optBytes: I64 = 0
+	var prevNum: I64 = 0
+	var i: I64 = 0
+	for i < optCount {
+		let opt = if useOrder { opts[order[i]] } else { opts[i] }
+		let delta = opt.number - prevNum
+		let optLen = opt.value.Len()
+		if delta > MAX_OPTION_EXT {
+			return .Err(CoapError.New(.LimitExceeded, "option delta exceeds 16-bit extended maximum (65804)"))
+		}
+		if optLen > MAX_OPTION_EXT {
+			return .Err(CoapError.New(.LimitExceeded, "option value length exceeds 16-bit extended maximum (65804)"))
+		}
+		optBytes += 1 + OptExtSize(delta) + OptExtSize(optLen) + optLen
+		prevNum = opt.number
+		i += 1
+	}
+
+	let out = List[U8].WithCapacity(4 + tkl + optBytes + payBytes)
+	out.Push(b0)
+	out.Push(codeRaw)
+	out.Push(midHi)
+	out.Push(midLo)
+	if tkl > 0 {
+		out.AppendSlice(tokSlice)
+	}
+	prevNum = 0
+	i = 0
+	for i < optCount {
+		let opt = if useOrder { opts[order[i]] } else { opts[i] }
+		AppendOptionWire(out, opt.number - prevNum, opt.value)
+		prevNum = opt.number
+		i += 1
+	}
+	if payLen > 0 {
+		out.Push(PAYLOAD_MARKER)
+		out.AppendSlice(paySlice)
+	}
+	.Ok(out)
+}
+
+fun EncodeUnsortedSmall(
+	b0: U8,
+	codeRaw: U8,
+	midHi: U8,
+	midLo: U8,
+	tokSlice: Slice[U8],
+	opts: Slice[CoapOption],
+	paySlice: Slice[U8],
+) -> List[U8] ! CoapError {
+	let optCount = opts.Len()
+	let payLen = paySlice.Len()
+	let markerExtra = if payLen > 0 { 1 } else { 0 }
+
+	var order = Array[I64, 16].Zero()
+	var nums = Array[I64, 16].Zero()
+	var i: I64 = 0
+	for i < optCount {
+		let curNum = opts[i].number
+		var j = i
+		for j > 0 && nums[j - 1] > curNum {
+			nums[j] = nums[j - 1]
+			order[j] = order[j - 1]
+			j -= 1
+		}
+		nums[j] = curNum
+		order[j] = i
+		i += 1
+	}
+
+	var stage = Array[U8, 256].Zero()
+	stage[0] = b0
+	stage[1] = codeRaw
+	stage[2] = midHi
+	stage[3] = midLo
+	var pos = WriteSliceIntoStage(var stage, 4, tokSlice)
+	var prevNum: I64 = 0
+	var stageFits = true
+	i = 0
+	for i < optCount {
+		let num = nums[i]
+		let delta = num - prevNum
+		let valSlice = opts[order[i]].value.AsSlice()
+		let optLen = valSlice.Len()
+		if delta > MAX_OPTION_EXT {
+			return .Err(CoapError.New(.LimitExceeded, "option delta exceeds 16-bit extended maximum (65804)"))
+		}
+		if optLen > MAX_OPTION_EXT {
+			return .Err(CoapError.New(.LimitExceeded, "option value length exceeds 16-bit extended maximum (65804)"))
+		}
+		if pos + 5 + optLen + markerExtra > STACK_STAGE_BUF_SIZE {
+			stageFits = false
+			break
+		}
+		pos = WriteOptionIntoStage(var stage, pos, delta, valSlice)
+		prevNum = num
+		i += 1
+	}
+
+	if stageFits {
+		if payLen > 0 {
+			stage[pos] = PAYLOAD_MARKER
+			pos += 1
+			if pos + payLen <= STACK_STAGE_BUF_SIZE {
+				pos = WriteSliceIntoStage(var stage, pos, paySlice)
+				let out = List[U8].WithCapacity(pos)
+				out.AppendSlice(stage.AsSlice()[0..pos])
+				return .Ok(out)
+			}
+		}
+		let out = List[U8].WithCapacity(pos + payLen)
+		out.AppendSlice(stage.AsSlice()[0..pos])
+		if payLen > 0 {
+			out.AppendSlice(paySlice)
+		}
+		return .Ok(out)
+	}
+
+	EncodeLargeOptions(b0, codeRaw, midHi, midLo, tokSlice, opts, order.AsSlice()[0..optCount], true, paySlice)
+}
+
+/// Encodes a CoAP `Message` into RFC 7252 wire bytes (canonically sorting options stably by number).
+pub fun Encode(msg: Message) -> List[U8] ! CoapError {
+	let tokSlice = msg.token.AsSlice()
+	let tkl = tokSlice.Len()
+	if tkl > MAX_TOKEN_LEN {
+		return .Err(CoapError.New(.LimitExceeded, "token length exceeds 8 bytes"))
+	}
+	let opts = msg.options.AsSlice()
+	let optCount = opts.Len()
+	let paySlice = msg.payload.AsSlice()
+	let payLen = paySlice.Len()
+	if msg.code.IsEmpty() && (tkl > 0 || optCount > 0 || payLen > 0) {
+		return .Err(CoapError.New(.Protocol, "empty message (0.00) must not carry token, options, or payload (RFC 7252 §4.1)"))
+	}
+
+	let b0 = (((VERSION as I64) << 6) | (((msg.msgType.ToU8() as I64) & 0x03) << 4) | (tkl & 0x0F)) as U8
+	let midHi = (((msg.messageId as I64) >> 8) & 0xFF) as U8
+	let midLo = ((msg.messageId as I64) & 0xFF) as U8
+	let markerExtra = if payLen > 0 { 1 } else { 0 }
+
+	if optCount == 0 {
+		let totalLen = 4 + tkl + (if payLen > 0 { 1 + payLen } else { 0 })
+		let out = List[U8].WithCapacity(totalLen)
+		var hdr = Array[U8, 16].Zero()
+		hdr[0] = b0
+		hdr[1] = msg.code.raw
+		hdr[2] = midHi
+		hdr[3] = midLo
+		var pos: I64 = 4
+		var ti: I64 = 0
+		for ti < tkl {
+			hdr[pos] = tokSlice[ti]
+			pos += 1
+			ti += 1
+		}
+		if payLen > 0 {
+			hdr[pos] = PAYLOAD_MARKER
+			pos += 1
+			out.AppendSlice(hdr.AsSlice()[0..pos])
+			out.AppendSlice(paySlice)
+		} else {
+			out.AppendSlice(hdr.AsSlice()[0..pos])
+		}
+		return .Ok(out)
+	}
+
+	// Quick validation & sortedness check (single scan of option numbers only).
+	var isSorted = true
+	var prevCheck: I64 = 0
+	var i: I64 = 0
+	for i < optCount {
+		let num = opts[i].number
+		if num < 0 {
+			return .Err(CoapError.New(.InvalidInput, "negative option number"))
+		}
+		if i > 0 && num < prevCheck {
+			isSorted = false
+		}
+		prevCheck = num
+		i += 1
+	}
+
+	if isSorted {
+		var stage = Array[U8, 256].Zero()
+		stage[0] = b0
+		stage[1] = msg.code.raw
+		stage[2] = midHi
+		stage[3] = midLo
+		var pos = WriteSliceIntoStage(var stage, 4, tokSlice)
+		var prevNum: I64 = 0
+		var stageFits = true
+		i = 0
+		for i < optCount {
+			let opt = opts[i]
+			let delta = opt.number - prevNum
+			let valSlice = opt.value.AsSlice()
+			let optLen = valSlice.Len()
+			if delta > MAX_OPTION_EXT {
+				return .Err(CoapError.New(.LimitExceeded, "option delta exceeds 16-bit extended maximum (65804)"))
+			}
+			if optLen > MAX_OPTION_EXT {
+				return .Err(CoapError.New(.LimitExceeded, "option value length exceeds 16-bit extended maximum (65804)"))
+			}
+			if pos + 5 + optLen + markerExtra > STACK_STAGE_BUF_SIZE {
+				stageFits = false
+				break
+			}
+			pos = WriteOptionIntoStage(var stage, pos, delta, valSlice)
+			prevNum = opt.number
+			i += 1
+		}
+		if stageFits {
+			if payLen > 0 {
+				stage[pos] = PAYLOAD_MARKER
+				pos += 1
+				if pos + payLen <= STACK_STAGE_BUF_SIZE {
+					pos = WriteSliceIntoStage(var stage, pos, paySlice)
+					let out = List[U8].WithCapacity(pos)
+					out.AppendSlice(stage.AsSlice()[0..pos])
+					return .Ok(out)
+				}
+			}
+			let out = List[U8].WithCapacity(pos + payLen)
+			out.AppendSlice(stage.AsSlice()[0..pos])
+			if payLen > 0 {
+				out.AppendSlice(paySlice)
+			}
+			return .Ok(out)
+		}
+		let emptyOrder: List[I64] = []
+		return EncodeLargeOptions(b0, msg.code.raw, midHi, midLo, tokSlice, opts, emptyOrder.AsSlice(), false, paySlice)
+	}
+
+	if optCount <= STACK_OPT_SORT_LIMIT {
+		return EncodeUnsortedSmall(b0, msg.code.raw, midHi, midLo, tokSlice, opts, paySlice)
+	}
+
+	// Fallback for > 16 unsorted options: stable insertion sort of indices on heap.
+	let order = List[I64].WithCapacity(optCount)
+	i = 0
+	for i < optCount {
+		let curNum = opts[i].number
+		order.Push(i)
+		var j = i
+		for j > 0 && opts[order[j - 1]].number > curNum {
+			order.Set(j, order[j - 1])
+			j -= 1
+		}
+		order.Set(j, i)
+		i += 1
+	}
+	EncodeLargeOptions(b0, msg.code.raw, midHi, midLo, tokSlice, opts, order.AsSlice(), true, paySlice)
+}

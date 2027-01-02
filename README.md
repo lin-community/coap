@@ -7,7 +7,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 ## Features
 
 - **Structured Errors (`CoapError`)**: All fallible APIs return `T ! CoapError` with `CoapErrorKind` (`InvalidInput`, `Protocol`, `LimitExceeded`, `Timeout`, `Io`, `Internal`) implementing `Eq` and `ToString`.
-- **Zero third-party dependencies & 100% `[pure]`**: Zero third-party dependencies and zero FFI (`std.ffi` / `@Extern` / `@Link`); raw byte/string conversion and cloning helpers delegate to the published pure-Lin `lin-community/bytes` (`>=0.3.1`) package, while byte equality uses native `Slice[U8]` comparison. Core binary codec (`src/coap.lin`, `src/errors.lin`, `src/message.lin`, `src/options.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
+- **Zero third-party dependencies & 100% `[pure]`**: Zero third-party dependencies and zero FFI (`std.ffi` / `@Extern` / `@Link`); raw byte/string conversion and cloning helpers delegate to the published pure-Lin `lin-community/bytes` (`>=0.3.1`) package, while byte equality uses native `Slice[U8]` comparison. Core binary codec (`src/coap.lin`, `src/errors.lin`, `src/message.lin`, `src/codec_encode.lin`, `src/codec_decode.lin`, `src/options.lin`) has zero OS or networking imports and compiles on all Lin targets including bare-metal microcontrollers, WebAssembly (`wasm32`), JavaScript, and native hosts.
 - **Full RFC 7252 Message Codec**:
   - Message Types (`CON`, `NON`, `ACK`, `RST`) and Message Codes (`Empty`, `GET`, `POST`, `PUT`, `DELETE`, `2.01`..`2.05`, `4.00`..`4.15`, `5.00`..`5.05`) with `CodeClass()`, `CodeDetail()`, `CodeString()`, `Name()`, and `ToString()`.
   - RFC 7252 §3.1 4-bit, 8-bit (`+13`), and 16-bit (`+269`) extended option delta and length encoding/decoding with stable canonical sorting of options and RFC 7252 §3.2 variable-length unsigned integer helpers.
@@ -22,7 +22,7 @@ Pure-Lin RFC 7252 Constrained Application Protocol (CoAP) binary codec, RFC 7959
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.2.3"
+"lin-community/coap" = "0.2.5"
 ```
 
 ```bash
@@ -84,15 +84,15 @@ pub fun Main() -> I64 {
 
 ## Benchmarks
 
-Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0-rc.1` (`lin bench . --samples 5 --time 200ms`):
+Measured on Apple Silicon (`aarch64-macos`) with `Lin 0.22.0` (`lin bench --opt speed --time 100ms --samples 3 .`) on `0.2.5`:
 
-| Benchmark | `0.2.2` | `0.2.3` | Speedup | Alloc / Heap (`0.2.3`) |
-|---|---|---|---|---|
-| `BenchCoapEncode` | `1.0 us` (`432 B / 5a`) | `603.6 ns` | **1.66x** | `161 B / 2a` (`2.7x` less heap) |
-| `BenchCoapEncode1KB` | `842.6 ns` (`1.13 GB/s`, `4.0 KB / 3a`) | `555.2 ns` (`1.72 GB/s`) | **1.52x** | `1.3 KB / 2a` (`3.1x` less heap) |
-| `BenchCoapDecode` | `2.3 us` (`45.7 MB/s`, `802 B / 19a`) | `2.1 us` (`50.2 MB/s`) | **1.10x** | `722 B / 18a` |
-| `BenchCoapDecode1KB` | `1.9 us` (`508.7 MB/s`, `1.5 KB / 14a`) | `1.6 us` (`605.8 MB/s`) | **1.19x** | `1.5 KB / 14a` |
-| `BenchCoapDecodeMalformed` | `34.4 ns` (`0 B / 0a`) | `31.6 ns` | **1.09x** | `0 B / 0a` |
+| Benchmark | Median (`0.2.5`) | Throughput | Alloc / Heap |
+|---|---|---|---|
+| `BenchCoapEncode` | `729.8 ns` | — | `162 B / 2 allocs` |
+| `BenchCoapEncode1KB` | `553.6 ns` | `1.72 GB/s` | `1.3 KB / 2 allocs` |
+| `BenchCoapDecode` | `2.1 us` | `50.0 MB/s` | `723 B / 18 allocs` |
+| `BenchCoapDecode1KB` | `1.7 us` | `587.2 MB/s` | `1.5 KB / 14 allocs` |
+| `BenchCoapDecodeMalformed` | `37.7 ns` | — | `0 B / 0 allocs` |
 
 ## License
 

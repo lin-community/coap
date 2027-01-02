@@ -24,7 +24,7 @@
 
 ```toml
 [dependencies]
-"lin-community/coap" = "0.2.3"
+"lin-community/coap" = "0.2.5"
 ```
 
 ```bash
@@ -86,15 +86,15 @@ pub fun Main() -> I64 {
 
 ## 性能基准
 
-在 Apple Silicon (`aarch64-macos`) 上使用 `Lin 0.22.0-rc.1`（`lin bench . --samples 5 --time 200ms`）实测结果：
+在 Apple Silicon (`aarch64-macos`) 上使用 `Lin 0.22.0`（`lin bench --opt speed --time 100ms --samples 3 .`）在 `0.2.5` 版本的实测结果：
 
-| 基准项 | `0.2.2` | `0.2.3` | 加速比 | 内存 / 分配（`0.2.3`） |
-|---|---|---|---|---|
-| `BenchCoapEncode` | `1.0 us`（`432 B / 5a`） | `603.6 ns` | **1.66x** | `161 B / 2a`（堆占用降低 `2.7x`） |
-| `BenchCoapEncode1KB` | `842.6 ns`（`1.13 GB/s`，`4.0 KB / 3a`） | `555.2 ns`（`1.72 GB/s`） | **1.52x** | `1.3 KB / 2a`（堆占用降低 `3.1x`） |
-| `BenchCoapDecode` | `2.3 us`（`45.7 MB/s`，`802 B / 19a`） | `2.1 us`（`50.2 MB/s`） | **1.10x** | `722 B / 18a` |
-| `BenchCoapDecode1KB` | `1.9 us`（`508.7 MB/s`，`1.5 KB / 14a`） | `1.6 us`（`605.8 MB/s`） | **1.19x** | `1.5 KB / 14a` |
-| `BenchCoapDecodeMalformed` | `34.4 ns`（`0 B / 0a`） | `31.6 ns` | **1.09x** | `0 B / 0a` |
+| 基准项 | 中位数（`0.2.5`） | 吞吐量 | 内存 / 分配次数 |
+|---|---|---|---|
+| `BenchCoapEncode` | `729.8 ns` | — | `162 B / 2 allocs` |
+| `BenchCoapEncode1KB` | `553.6 ns` | `1.72 GB/s` | `1.3 KB / 2 allocs` |
+| `BenchCoapDecode` | `2.1 us` | `50.0 MB/s` | `723 B / 18 allocs` |
+| `BenchCoapDecode1KB` | `1.7 us` | `587.2 MB/s` | `1.5 KB / 14 allocs` |
+| `BenchCoapDecodeMalformed` | `37.7 ns` | — | `0 B / 0 allocs` |
 
 ## 许可证
 
